@@ -161,6 +161,45 @@ pub(crate) fn check_terms(conn: &Connection, id: Option<i64>) -> Result<Option<i
     Ok(id)
 }
 
+/// The "Net N" terms (all due N days after the invoice), added if missing. Tally's
+/// credit period of N days becomes these.
+pub(crate) fn net_days(conn: &Connection, days: u32) -> Result<i64, StoreError> {
+    let name = if days == 0 {
+        "Due on receipt".to_owned()
+    } else {
+        format!("Net {days}")
+    };
+    let existing: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM payment_terms WHERE name_key = ?",
+            params![name.to_lowercase()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(id) = existing {
+        return Ok(id);
+    }
+    let id: i64 = conn.query_row(
+        "INSERT INTO payment_terms (name, name_key) VALUES (?, ?) RETURNING id",
+        params![name, name.to_lowercase()],
+        |row| row.get(0),
+    )?;
+    save_rows(
+        conn,
+        id,
+        &[Term {
+            description: None,
+            invoice_portion: Decimal::from(100),
+            due_basis: DueBasis::DaysAfterInvoice,
+            credit_days: days,
+            credit_months: 0,
+            discount_percent: None,
+            discount_days: None,
+        }],
+    )?;
+    Ok(id)
+}
+
 impl Store {
     pub fn payment_terms(&self) -> Result<Vec<PaymentTerms>, StoreError> {
         read_all(&self.connection, None)

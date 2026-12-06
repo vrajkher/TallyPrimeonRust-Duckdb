@@ -433,6 +433,39 @@ fn get(conn: &Connection, id: i64) -> Result<Party, StoreError> {
     .ok_or_else(|| StoreError::Missing("Party not found.".into()))
 }
 
+/// Adds a party inside the caller's transaction, e.g. an import's.
+pub(crate) fn insert_party(tx: &Connection, input: &PartyInput) -> Result<Party, StoreError> {
+    let party = clean(tx, input)?;
+    if name_taken(tx, &party.name, None)? {
+        return Err(StoreError::Conflict(format!(
+            "A party named {} already exists.",
+            party.name
+        )));
+    }
+    let address_id = save_address(tx, None, &party.address)?;
+    let id: i64 = tx.query_row(
+        "INSERT INTO parties (name, name_key, role, email, phone, address_id,
+             default_ledger_id, currency, tax_id, gst_type, gstin, payment_terms_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+        params![
+            party.name,
+            name_key(&party.name),
+            party.role.key(),
+            party.email,
+            party.phone,
+            address_id,
+            party.default_ledger_id,
+            party.currency,
+            party.tax_id,
+            party.gst_type.key(),
+            party.gstin,
+            party.payment_terms_id,
+        ],
+        |row| row.get(0),
+    )?;
+    get(tx, id)
+}
+
 impl Store {
     pub fn parties(&self, filter: &PartyFilter) -> Result<Vec<Party>, StoreError> {
         let roles: Vec<&str> = match filter.role {
@@ -471,35 +504,7 @@ impl Store {
 
     pub fn add_party(&mut self, input: PartyInput) -> Result<Party, StoreError> {
         let tx = self.connection.transaction()?;
-        let party = clean(&tx, &input)?;
-        if name_taken(&tx, &party.name, None)? {
-            return Err(StoreError::Conflict(format!(
-                "A party named {} already exists.",
-                party.name
-            )));
-        }
-        let address_id = save_address(&tx, None, &party.address)?;
-        let id: i64 = tx.query_row(
-            "INSERT INTO parties (name, name_key, role, email, phone, address_id,
-                 default_ledger_id, currency, tax_id, gst_type, gstin, payment_terms_id)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
-            params![
-                party.name,
-                name_key(&party.name),
-                party.role.key(),
-                party.email,
-                party.phone,
-                address_id,
-                party.default_ledger_id,
-                party.currency,
-                party.tax_id,
-                party.gst_type.key(),
-                party.gstin,
-                party.payment_terms_id,
-            ],
-            |row| row.get(0),
-        )?;
-        let saved = get(&tx, id)?;
+        let saved = insert_party(&tx, &input)?;
         tx.commit()?;
         Ok(saved)
     }

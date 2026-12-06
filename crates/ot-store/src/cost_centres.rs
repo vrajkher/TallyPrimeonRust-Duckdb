@@ -190,6 +190,83 @@ pub(crate) fn sync_from_allocations(conn: &Connection) -> Result<(), StoreError>
     Ok(())
 }
 
+fn find_by_name(conn: &Connection, name: &str) -> Result<Option<CostCentre>, StoreError> {
+    let id: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM cost_centres WHERE name_key = ?",
+            params![name.trim().to_lowercase()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    id.map(|id| get(conn, id)).transpose()
+}
+
+fn insert(
+    conn: &Connection,
+    name: &str,
+    parent: i64,
+    is_group: bool,
+    keys: Option<(String, String)>,
+) -> Result<i64, StoreError> {
+    let (category, centre) = keys.unzip();
+    Ok(conn.query_row(
+        "INSERT INTO cost_centres (name, name_key, parent_id, is_group, allocation_category, allocation_centre)
+         VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
+        params![name, name.to_lowercase(), parent, is_group, category, centre],
+        |row| row.get(0),
+    )?)
+}
+
+/// Places a Tally cost centre master in the tree: under its parent centre (made a
+/// group if it is an unused centre), else under its category's group (added if
+/// missing), else under the root. Postings name it by its category and name. Returns
+/// false when a centre of that name exists already.
+pub(crate) fn place_imported_centre(
+    conn: &Connection,
+    name: &str,
+    parent: Option<&str>,
+    category: Option<&str>,
+) -> Result<bool, StoreError> {
+    let name = required_text(name, "Cost centre name", 140)?;
+    if find_by_name(conn, name)?.is_some() {
+        return Ok(false);
+    }
+    let root = conn
+        .query_row(
+            "SELECT id FROM cost_centres WHERE parent_id IS NULL",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()?
+        .ok_or(StoreError::Unavailable)?;
+    let category = category.map(str::trim).filter(|c| !c.is_empty());
+    let category_group = match category {
+        Some(category) => Some(match find_by_name(conn, category)? {
+            Some(group) if group.is_group => group.id,
+            Some(_) => root,
+            None => insert(conn, category, root, true, None)?,
+        }),
+        None => None,
+    };
+    let mut parent_id = category_group.unwrap_or(root);
+    if let Some(parent) = parent.map(str::trim).filter(|p| !p.is_empty())
+        && let Some(found) = find_by_name(conn, parent)?
+    {
+        if found.is_group {
+            parent_id = found.id;
+        } else if !found.used {
+            conn.execute(
+                "UPDATE cost_centres SET is_group = TRUE, allocation_category = NULL, allocation_centre = NULL WHERE id = ?",
+                params![found.id],
+            )?;
+            parent_id = found.id;
+        }
+    }
+    let keys = category.map(|c| (c.to_lowercase(), name.to_lowercase()));
+    insert(conn, name, parent_id, false, keys)?;
+    Ok(true)
+}
+
 impl Store {
     pub fn cost_centres(&self) -> Result<Vec<CostCentre>, StoreError> {
         all(&self.connection)

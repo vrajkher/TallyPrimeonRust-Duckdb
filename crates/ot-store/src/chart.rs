@@ -439,6 +439,7 @@ impl Store {
             "UPDATE book_settings SET company_name = ? WHERE id = 1",
             [&company],
         )?;
+        crate::cost_centres::rename_root(&tx, &company)?;
         let applied = apply_chart_in(&tx, &chart)?;
         let bank_ledger_id = ensure_ledger(&tx, &bank_name, AccountType::Bank)?;
         ensure_ledger(&tx, "Discounts", AccountType::IncomeAccount)?;
@@ -468,6 +469,7 @@ impl Store {
             params![defaults.country, currency, start.to_string(), end.to_string(), gstin, bank_ledger_id, chart],
         )?;
         fill_default_settings(&tx, &chart)?;
+        crate::periods::ensure_fiscal_year(&tx, start, end)?;
         // As Frappe's ensure_regional_records: GST ledgers and taxes for India.
         if defaults.country == "India" {
             crate::taxes::seed_gst(&tx)?;

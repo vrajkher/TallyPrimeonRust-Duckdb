@@ -181,6 +181,10 @@ pub struct Party {
     /// `unregistered`, `registered_regular` or `consumer`.
     pub gst_type: String,
     pub gstin: Option<String>,
+    #[serde(default)]
+    pub payment_terms_id: Option<i64>,
+    #[serde(default)]
+    pub payment_terms_name: Option<String>,
     pub revision: i32,
 }
 
@@ -204,6 +208,8 @@ pub struct PartyInput {
     pub gst_type: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gstin: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub payment_terms_id: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub revision: Option<i32>,
 }
@@ -380,6 +386,118 @@ pub struct RateFound {
     pub rate: String,
     pub date: String,
     pub inverted: bool,
+}
+
+/// A fiscal year from `GET /api/v1/fiscal-years`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FiscalYear {
+    pub id: i64,
+    pub name: String,
+    pub start_date: String,
+    pub end_date: String,
+    pub is_short_year: bool,
+    pub disabled: bool,
+}
+
+/// An accounting period from `GET /api/v1/accounting-periods`. Postings dated in a
+/// closed period are refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountingPeriod {
+    pub id: i64,
+    pub name: String,
+    pub start_date: String,
+    pub end_date: String,
+    pub closed: bool,
+    pub disabled: bool,
+}
+
+/// A cost centre from `GET /api/v1/cost-centres`; the tree is given by `parent_id`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CostCentre {
+    pub id: i64,
+    pub name: String,
+    pub parent_id: Option<i64>,
+    pub is_group: bool,
+    pub number: Option<String>,
+    pub disabled: bool,
+    /// Postings are allocated to it, so it keeps its name and place.
+    pub used: bool,
+}
+
+/// `POST /api/v1/cost-centres` and `POST /api/v1/cost-centres/{id}`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CostCentreInput {
+    pub name: String,
+    pub parent_id: Option<i64>,
+    pub is_group: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub number: Option<String>,
+    pub disabled: bool,
+}
+
+/// One value of an accounting dimension, e.g. the branch "Surat".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DimensionValue {
+    pub id: i64,
+    pub name: String,
+    pub disabled: bool,
+}
+
+/// An accounting dimension from `GET /api/v1/accounting-dimensions`, e.g. Branch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountingDimension {
+    pub id: i64,
+    pub name: String,
+    pub disabled: bool,
+    pub values: Vec<DimensionValue>,
+}
+
+/// One instalment of payment terms.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Term {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Percent of the invoice, e.g. `"50"`.
+    pub invoice_portion: String,
+    /// `days_after_invoice`, `days_after_month_end` or `months_after_month_end`.
+    pub due_basis: String,
+    pub credit_days: u32,
+    pub credit_months: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discount_percent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discount_days: Option<u32>,
+}
+
+/// Payment terms from `GET /api/v1/payment-terms`, e.g. Net 30.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaymentTerms {
+    pub id: i64,
+    pub name: String,
+    pub terms: Vec<Term>,
+    #[serde(default)]
+    pub used_by: i64,
+    pub revision: i32,
+}
+
+/// `POST /api/v1/payment-terms`, and `POST /api/v1/payment-terms/{id}` with
+/// `revision` set.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaymentTermsInput {
+    pub name: String,
+    pub terms: Vec<Term>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<i32>,
+}
+
+/// One due date from `GET /api/v1/payment-terms/{id}/schedule?date=&amount=`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduledPayment {
+    pub due_date: String,
+    pub invoice_portion: String,
+    pub amount: String,
+    pub discount_date: Option<String>,
+    pub description: Option<String>,
 }
 
 /// `POST /api/v1/session`.

@@ -1505,3 +1505,273 @@ async fn payment_methods_and_exchange_rates() {
         .await;
     assert_eq!(delete.status, StatusCode::NO_CONTENT);
 }
+
+#[tokio::test]
+async fn fiscal_years_and_accounting_periods() {
+    let app = App::new();
+    let asha = set_up_admin(&app).await;
+    app.post(
+        "/api/v1/company/setup",
+        &asha.write(),
+        json!({"company_name": "Shree Traders", "country": "India", "bank_name": "HDFC Bank",
+               "fiscal_year_start": "2025-04-01"}),
+    )
+    .await;
+    let years: Vec<ot_api_types::FiscalYear> =
+        serde_json::from_value(app.get("/api/v1/fiscal-years", &asha.read()).await.body).unwrap();
+    assert_eq!(years.len(), 1);
+    assert_eq!(years[0].name, "2025-2026");
+    let next = app
+        .post("/api/v1/fiscal-years/next", &asha.write(), json!({}))
+        .await;
+    assert_eq!(next.status, StatusCode::CREATED, "{}", next.body);
+    assert_eq!(next.body["name"], "2026-2027");
+    let overlap = app
+        .post(
+            "/api/v1/fiscal-years",
+            &asha.write(),
+            json!({"start_date": "2026-01-01", "end_date": "2026-12-31"}),
+        )
+        .await;
+    assert_eq!(overlap.status, StatusCode::CONFLICT);
+
+    let months = app
+        .post(
+            &format!("/api/v1/fiscal-years/{}/periods", years[0].id),
+            &asha.write(),
+            json!({}),
+        )
+        .await;
+    let months: Vec<ot_api_types::AccountingPeriod> = serde_json::from_value(months.body).unwrap();
+    assert_eq!(months.len(), 12);
+    let april = months[0].id;
+    let closed = app
+        .post(
+            &format!("/api/v1/accounting-periods/{april}/close"),
+            &asha.write(),
+            json!({}),
+        )
+        .await;
+    assert_eq!(closed.status, StatusCode::OK, "{}", closed.body);
+    assert_eq!(closed.body["closed"], true);
+
+    app.post(
+        "/api/v1/users",
+        &asha.write(),
+        json!({"username": "ravi", "full_name": "Ravi", "password": "another long secret", "roles": ["books_user"]}),
+    )
+    .await;
+    let ravi = Browser::from(
+        &app.post(
+            "/api/v1/session",
+            &[],
+            json!({"username": "ravi", "password": "another long secret"}),
+        )
+        .await,
+    );
+    assert_eq!(
+        app.get("/api/v1/accounting-periods", &ravi.read())
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        app.post(
+            &format!("/api/v1/accounting-periods/{april}/reopen"),
+            &ravi.write(),
+            json!({})
+        )
+        .await
+        .status,
+        StatusCode::FORBIDDEN
+    );
+}
+
+#[tokio::test]
+async fn cost_centres_and_dimensions_follow_account_rights() {
+    let app = App::new();
+    let asha = set_up_admin(&app).await;
+    app.post(
+        "/api/v1/company/setup",
+        &asha.write(),
+        json!({"company_name": "Shree Traders", "country": "India", "bank_name": "HDFC Bank"}),
+    )
+    .await;
+    let centres: Vec<ot_api_types::CostCentre> =
+        serde_json::from_value(app.get("/api/v1/cost-centres", &asha.read()).await.body).unwrap();
+    assert_eq!(centres.len(), 1);
+    assert_eq!(
+        centres[0].name, "Shree Traders",
+        "the root is named after the company"
+    );
+    let input = ot_api_types::CostCentreInput {
+        name: "Branches".into(),
+        parent_id: Some(centres[0].id),
+        is_group: true,
+        ..Default::default()
+    };
+    let branches = app
+        .post(
+            "/api/v1/cost-centres",
+            &asha.write(),
+            serde_json::to_value(&input).unwrap(),
+        )
+        .await;
+    assert_eq!(branches.status, StatusCode::CREATED, "{}", branches.body);
+    let surat = app
+        .post(
+            "/api/v1/cost-centres",
+            &asha.write(),
+            json!({"name": "Surat", "parent_id": branches.body["id"]}),
+        )
+        .await;
+    assert_eq!(surat.status, StatusCode::CREATED, "{}", surat.body);
+    let under_leaf = app
+        .post(
+            "/api/v1/cost-centres",
+            &asha.write(),
+            json!({"name": "Counter", "parent_id": surat.body["id"]}),
+        )
+        .await;
+    assert_eq!(under_leaf.status, StatusCode::BAD_REQUEST);
+
+    let dimension = app
+        .post(
+            "/api/v1/accounting-dimensions",
+            &asha.write(),
+            json!({"name": "Project"}),
+        )
+        .await;
+    assert_eq!(dimension.status, StatusCode::CREATED, "{}", dimension.body);
+    let with_value = app
+        .post(
+            &format!(
+                "/api/v1/accounting-dimensions/{}/values",
+                dimension.body["id"]
+            ),
+            &asha.write(),
+            json!({"name": "Warehouse fit-out"}),
+        )
+        .await;
+    let dimension: ot_api_types::AccountingDimension =
+        serde_json::from_value(with_value.body).unwrap();
+    assert_eq!(dimension.values[0].name, "Warehouse fit-out");
+
+    app.post(
+        "/api/v1/users",
+        &asha.write(),
+        json!({"username": "veena", "full_name": "Veena", "password": "another long secret", "roles": ["viewer"]}),
+    )
+    .await;
+    let veena = Browser::from(
+        &app.post(
+            "/api/v1/session",
+            &[],
+            json!({"username": "veena", "password": "another long secret"}),
+        )
+        .await,
+    );
+    assert_eq!(
+        app.get("/api/v1/cost-centres", &veena.read()).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        app.post(
+            "/api/v1/cost-centres",
+            &veena.write(),
+            serde_json::to_value(&input).unwrap()
+        )
+        .await
+        .status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        app.delete(
+            &format!("/api/v1/cost-centres/{}", surat.body["id"]),
+            &asha.write()
+        )
+        .await
+        .status,
+        StatusCode::NO_CONTENT
+    );
+}
+
+#[tokio::test]
+async fn payment_terms_schedule_invoices_and_belong_to_parties() {
+    let app = App::new();
+    let asha = set_up_admin(&app).await;
+    app.post(
+        "/api/v1/company/setup",
+        &asha.write(),
+        json!({"company_name": "Shree Traders", "country": "India", "bank_name": "HDFC Bank"}),
+    )
+    .await;
+    let terms: Vec<ot_api_types::PaymentTerms> =
+        serde_json::from_value(app.get("/api/v1/payment-terms", &asha.read()).await.body).unwrap();
+    assert_eq!(terms.len(), 4);
+    let input = ot_api_types::PaymentTermsInput {
+        name: "Advance and balance".into(),
+        terms: vec![
+            ot_api_types::Term {
+                description: Some("Advance".into()),
+                invoice_portion: "30".into(),
+                due_basis: "days_after_invoice".into(),
+                ..Default::default()
+            },
+            ot_api_types::Term {
+                invoice_portion: "70".into(),
+                due_basis: "months_after_month_end".into(),
+                credit_months: 1,
+                ..Default::default()
+            },
+        ],
+        revision: None,
+    };
+    let created = app
+        .post(
+            "/api/v1/payment-terms",
+            &asha.write(),
+            serde_json::to_value(&input).unwrap(),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    let id = created.body["id"].as_i64().unwrap();
+    let plan: Vec<ot_api_types::ScheduledPayment> = serde_json::from_value(
+        app.get(
+            &format!("/api/v1/payment-terms/{id}/schedule?date=2026-04-10&amount=10000"),
+            &asha.read(),
+        )
+        .await
+        .body,
+    )
+    .unwrap();
+    assert_eq!(
+        plan.iter()
+            .map(|p| (p.due_date.as_str(), p.amount.as_str()))
+            .collect::<Vec<_>>(),
+        [("2026-04-10", "3000.00"), ("2026-05-31", "7000.00")]
+    );
+    let bad = app
+        .post(
+            "/api/v1/payment-terms",
+            &asha.write(),
+            json!({"name": "Short", "terms": [{"invoice_portion": "90", "due_basis": "days_after_invoice", "credit_days": 0, "credit_months": 0}]}),
+        )
+        .await;
+    assert_eq!(bad.status, StatusCode::BAD_REQUEST);
+    let party = app
+        .post(
+            "/api/v1/parties",
+            &asha.write(),
+            json!({"name": "Kiran Mills", "role": "supplier", "payment_terms_id": id}),
+        )
+        .await;
+    assert_eq!(party.status, StatusCode::CREATED, "{}", party.body);
+    assert_eq!(party.body["payment_terms_name"], "Advance and balance");
+    assert_eq!(
+        app.delete(&format!("/api/v1/payment-terms/{id}"), &asha.write())
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
+}

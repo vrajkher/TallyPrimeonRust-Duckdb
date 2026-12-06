@@ -5,12 +5,15 @@
 
 mod accounts;
 mod api;
+mod cost_centres;
 mod day_book;
 mod items;
 pub mod keys;
 mod money_masters;
 mod number_series;
 mod parties;
+mod payment_terms;
+mod periods;
 mod setup;
 mod taxes;
 mod views;
@@ -20,12 +23,15 @@ use ot_api_types::{Setup, SignIn, User};
 
 use crate::{
     accounts::ChartView,
+    cost_centres::CostCentresView,
     day_book::DayBookView,
     items::ItemsView,
     keys::{Action, Modifiers},
     money_masters::MoneyView,
     number_series::SeriesView,
     parties::PartiesView,
+    payment_terms::PaymentTermsView,
+    periods::PeriodsView,
     setup::SetupWizard,
     taxes::TaxesView,
     views::{FieldSpec, FormView, Screen, Shell},
@@ -121,6 +127,9 @@ fn App() -> impl IntoView {
             Action::Items => screen.set(Screen::Items),
             Action::Taxes => screen.set(Screen::Taxes),
             Action::Money => screen.set(Screen::Money),
+            Action::Periods => screen.set(Screen::Periods),
+            Action::CostCentres => screen.set(Screen::CostCentres),
+            Action::Terms => screen.set(Screen::Terms),
             _ => {}
         }
         counter.update_value(|n| *n += 1);
@@ -170,6 +179,9 @@ fn App() -> impl IntoView {
                     Screen::Items => view! { <ItemsView on_signed_out=on_signed_out/> }.into_any(),
                     Screen::Taxes => view! { <TaxesView on_signed_out=on_signed_out/> }.into_any(),
                     Screen::Money => view! { <MoneyView on_signed_out=on_signed_out/> }.into_any(),
+                    Screen::Periods => view! { <PeriodsView on_signed_out=on_signed_out/> }.into_any(),
+                    Screen::CostCentres => view! { <CostCentresView on_signed_out=on_signed_out/> }.into_any(),
+                    Screen::Terms => view! { <PaymentTermsView on_signed_out=on_signed_out/> }.into_any(),
                 }}
             </Shell>
         }

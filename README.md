@@ -27,7 +27,7 @@ The first build compiles the bundled DuckDB library. When the app is running, op
 
 ### The new interface
 
-OpenTally is moving to a new interface written in Rust with [Leptos](https://leptos.dev) and compiled to WebAssembly. It runs at [http://127.0.0.1:3000/app/](http://127.0.0.1:3000/app/) next to the classic screens, and screens move to it one at a time. It already has sign-in, creating the first user, the company setup wizard, the Day Book with date, type and text filters, the Chart of Accounts, Parties, Items, Taxes, Payment methods and exchange rates, and Number Series.
+OpenTally is moving to a new interface written in Rust with [Leptos](https://leptos.dev) and compiled to WebAssembly. It runs at [http://127.0.0.1:3000/app/](http://127.0.0.1:3000/app/) next to the classic screens, and screens move to it one at a time. It already has sign-in, creating the first user, the company setup wizard, the Day Book with date, type and text filters, the Chart of Accounts, Parties, Items, Taxes, Payment methods and exchange rates, Fiscal years and periods, Cost centres, Payment terms, and Number Series.
 
 The first time a System Manager opens it, the setup wizard asks for the company name, country, currency, chart of accounts, fiscal year and bank. Choosing a country fills in its currency, chart and fiscal year: India gets Tally's reserved groups and an April–March year. The wizard runs once.
 
@@ -38,6 +38,12 @@ The first time a System Manager opens it, the setup wizard asks for the company 
 **Taxes** holds tax templates. Each row posts a percentage to a ledger, so GST-18 is CGST 9% plus SGST 9%. An Indian company starts with GST, IGST and exempt taxes at every GST rate and the CGST, SGST, IGST and Exempt ledgers under Duties & Taxes; **Add GST taxes** (or `opentally tax add-gst`) adds them to a book set up earlier. Choose an item's tax on the item. A tax that items use cannot be deleted.
 
 **Payment methods** are how money moves: Cash and Bank to start with, plus your own (UPI, card). A method may name the ledger its payments go to; a cash method takes a cash ledger, others cash or bank. **Exchange rates** are the rates you enter, e.g. 1 USD = 83.25 INR from 1 April; a document uses the latest rate on or before its date, and the opposite pair is worked out. OpenTally does not fetch rates from the internet. From the command line: `opentally rate list|set|get` and `opentally payment-method list`.
+
+**Fiscal years and periods**: the company setup records the first fiscal year; add the next one when it is due. Add monthly accounting periods to a year and close a month once its books are final: postings dated in a closed period are refused until it is reopened. A period can only be closed after it has ended. From the command line: `opentally fiscal-year list|next` and `opentally period list|months|close|reopen`.
+
+**Cost centres** form a tree under the company. The cost categories and centres your postings already name, for example from a Tally import, appear in it as groups and centres, and new ones are added as postings arrive. A centre that postings use keeps its name and place. **Accounting dimensions** such as Branch or Project hold their own list of values. From the command line: `opentally cost-centre list|add` and `opentally dimension list|add|add-value`.
+
+**Payment terms** say when an invoice falls due: all at once (Due on receipt, Net 15, Net 30, Net 60) or in instalments that add up to 100%, due a number of days after the invoice or the end of its month. Give a party its terms on the party. `opentally terms schedule "Net 30" 5000` shows the due dates for an amount.
 
 **Number Series** sets how documents are named, e.g. `SINV-1001`. Each document type has a default series; add your own prefix, start number and digits, or make another series the default. A series that has named a document cannot be deleted or restarted below its last number. The same is available from the command line as `opentally series list|add|set|delete`.
 
@@ -61,6 +67,9 @@ Then start OpenTally from the repository root as usual. Set `OPENTALLY_UI_DIR` t
 | Alt+I | Items |
 | Alt+T | Taxes |
 | Alt+M | Payment methods and exchange rates |
+| Alt+Y | Fiscal years and periods |
+| Alt+K | Cost centres and dimensions |
+| Alt+R | Payment terms |
 | Alt+N | Number Series |
 | / | Search the list |
 | Page Up, Page Down | Previous or next page |

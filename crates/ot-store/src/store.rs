@@ -643,6 +643,22 @@ pub(crate) fn ensure_open(connection: &Connection, date: &str) -> Result<(), Sto
             "This accounting period is closed.".into(),
         ));
     }
+    // ERPNext's validate_accounting_period_on_doc_save: a closed accounting period
+    // refuses postings dated inside it.
+    let period: Option<String> = connection
+        .query_row(
+            "SELECT name FROM accounting_periods
+             WHERE closed AND NOT disabled AND CAST(? AS DATE) BETWEEN start_date AND end_date
+             ORDER BY start_date LIMIT 1",
+            [date],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(name) = period {
+        return Err(StoreError::Conflict(format!(
+            "You cannot post within the closed accounting period {name}."
+        )));
+    }
     Ok(())
 }
 
@@ -907,6 +923,9 @@ pub(crate) fn save_revision(
                 allocation.amount
             ])?;
         }
+    }
+    if doc.postings.iter().any(|p| !p.allocations.is_empty()) {
+        crate::cost_centres::sync_from_allocations(tx)?;
     }
     Ok(())
 }

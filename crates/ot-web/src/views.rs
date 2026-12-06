@@ -168,6 +168,9 @@ pub enum Screen {
     Items,
     Taxes,
     Money,
+    Periods,
+    CostCentres,
+    Terms,
     Series,
 }
 
@@ -199,6 +202,9 @@ pub fn Shell(
                     <NavButton screen=screen target=Screen::Items label="Items" key="Alt+I"/>
                     <NavButton screen=screen target=Screen::Taxes label="Taxes" key="Alt+T"/>
                     <NavButton screen=screen target=Screen::Money label="Payment methods" key="Alt+M"/>
+                    <NavButton screen=screen target=Screen::Periods label="Fiscal years" key="Alt+Y"/>
+                    <NavButton screen=screen target=Screen::CostCentres label="Cost centres" key="Alt+K"/>
+                    <NavButton screen=screen target=Screen::Terms label="Payment terms" key="Alt+R"/>
                     <NavButton screen=screen target=Screen::Series label="Number Series" key="Alt+N"/>
                     <a class="nav-link" href="/">"Classic screens"</a>
                 </nav>

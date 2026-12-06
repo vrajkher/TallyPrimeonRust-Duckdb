@@ -2,10 +2,11 @@
 
 use gloo_net::http::{Request, Response};
 use ot_api_types::{
-    ApiErrorBody, ChartOfAccounts, ChartTemplate, CompanySetup, CountryDefaults, DayBook,
-    DayBookFilter, ExchangeRate, Item, ItemGroup, ItemInput, NewNumberSeries, NumberSeries, Party,
-    PartyInput, PaymentMethod, PaymentMethodInput, SeriesType, SessionState, Setup, SignIn, Tax,
-    TaxInput, Unit,
+    AccountingDimension, AccountingPeriod, ApiErrorBody, ChartOfAccounts, ChartTemplate,
+    CompanySetup, CostCentre, CostCentreInput, CountryDefaults, DayBook, DayBookFilter,
+    ExchangeRate, FiscalYear, Item, ItemGroup, ItemInput, NewNumberSeries, NumberSeries, Party,
+    PartyInput, PaymentMethod, PaymentMethodInput, PaymentTerms, PaymentTermsInput, SeriesType,
+    SessionState, Setup, SignIn, Tax, TaxInput, Unit,
 };
 use serde::de::DeserializeOwned;
 
@@ -217,6 +218,94 @@ pub async fn save_item(id: Option<i64>, input: &ItemInput) -> Result<Item, ApiEr
 
 pub async fn delete_item(id: i64) -> Result<(), ApiError> {
     delete(&format!("/api/v1/items/{id}")).await
+}
+
+pub async fn cost_centres() -> Result<Vec<CostCentre>, ApiError> {
+    get("/api/v1/cost-centres").await
+}
+
+pub async fn add_cost_centre(input: &CostCentreInput) -> Result<CostCentre, ApiError> {
+    post("/api/v1/cost-centres", input).await
+}
+
+pub async fn delete_cost_centre(id: i64) -> Result<(), ApiError> {
+    delete(&format!("/api/v1/cost-centres/{id}")).await
+}
+
+pub async fn accounting_dimensions() -> Result<Vec<AccountingDimension>, ApiError> {
+    get("/api/v1/accounting-dimensions").await
+}
+
+pub async fn add_accounting_dimension(name: &str) -> Result<AccountingDimension, ApiError> {
+    post(
+        "/api/v1/accounting-dimensions",
+        &serde_json::json!({"name": name}),
+    )
+    .await
+}
+
+pub async fn add_dimension_value(id: i64, name: &str) -> Result<AccountingDimension, ApiError> {
+    post(
+        &format!("/api/v1/accounting-dimensions/{id}/values"),
+        &serde_json::json!({"name": name}),
+    )
+    .await
+}
+
+pub async fn delete_dimension_value(id: i64) -> Result<(), ApiError> {
+    delete(&format!("/api/v1/dimension-values/{id}")).await
+}
+
+pub async fn payment_terms() -> Result<Vec<PaymentTerms>, ApiError> {
+    get("/api/v1/payment-terms").await
+}
+
+pub async fn save_payment_terms(
+    id: Option<i64>,
+    input: &PaymentTermsInput,
+) -> Result<PaymentTerms, ApiError> {
+    match id {
+        Some(id) => post(&format!("/api/v1/payment-terms/{id}"), input).await,
+        None => post("/api/v1/payment-terms", input).await,
+    }
+}
+
+pub async fn delete_payment_terms(id: i64) -> Result<(), ApiError> {
+    delete(&format!("/api/v1/payment-terms/{id}")).await
+}
+
+pub async fn fiscal_years() -> Result<Vec<FiscalYear>, ApiError> {
+    get("/api/v1/fiscal-years").await
+}
+
+pub async fn add_next_fiscal_year() -> Result<FiscalYear, ApiError> {
+    post("/api/v1/fiscal-years/next", &serde_json::json!({})).await
+}
+
+pub async fn add_monthly_periods(year: i64) -> Result<Vec<AccountingPeriod>, ApiError> {
+    post(
+        &format!("/api/v1/fiscal-years/{year}/periods"),
+        &serde_json::json!({}),
+    )
+    .await
+}
+
+pub async fn accounting_periods() -> Result<Vec<AccountingPeriod>, ApiError> {
+    get("/api/v1/accounting-periods").await
+}
+
+/// Closes (`close`) or reopens a period.
+pub async fn set_period_closed(id: i64, close: bool) -> Result<AccountingPeriod, ApiError> {
+    let action = if close { "close" } else { "reopen" };
+    post(
+        &format!("/api/v1/accounting-periods/{id}/{action}"),
+        &serde_json::json!({}),
+    )
+    .await
+}
+
+pub async fn delete_accounting_period(id: i64) -> Result<(), ApiError> {
+    delete(&format!("/api/v1/accounting-periods/{id}")).await
 }
 
 pub async fn payment_methods() -> Result<Vec<PaymentMethod>, ApiError> {

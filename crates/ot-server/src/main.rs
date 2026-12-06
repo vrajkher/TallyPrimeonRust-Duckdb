@@ -772,6 +772,248 @@ async fn exchange_rate_lookup(
         })
 }
 
+async fn fiscal_years(
+    State(db): State<Database>,
+) -> ApiResult<Json<Vec<ot_store::periods::FiscalYear>>> {
+    db.read(|store| store.fiscal_years())
+        .await
+        .map(Json)
+        .map_err(ApiError)
+}
+
+async fn add_fiscal_year(
+    State(db): State<Database>,
+    Json(input): Json<ot_store::periods::FiscalYearInput>,
+) -> ApiResult<(StatusCode, Json<ot_store::periods::FiscalYear>)> {
+    db.write(move |store| store.add_fiscal_year(input))
+        .await
+        .map(|year| (StatusCode::CREATED, Json(year)))
+        .map_err(ApiError)
+}
+
+async fn add_next_fiscal_year(
+    State(db): State<Database>,
+) -> ApiResult<(StatusCode, Json<ot_store::periods::FiscalYear>)> {
+    db.write(|store| store.add_next_fiscal_year())
+        .await
+        .map(|year| (StatusCode::CREATED, Json(year)))
+        .map_err(ApiError)
+}
+
+async fn delete_fiscal_year(
+    State(db): State<Database>,
+    Path(id): Path<i64>,
+) -> ApiResult<StatusCode> {
+    db.write(move |store| store.delete_fiscal_year(id))
+        .await
+        .map(|()| StatusCode::NO_CONTENT)
+        .map_err(ApiError)
+}
+
+async fn add_monthly_periods(
+    State(db): State<Database>,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<Vec<ot_store::periods::AccountingPeriod>>> {
+    db.write(move |store| store.add_monthly_periods(id))
+        .await
+        .map(Json)
+        .map_err(ApiError)
+}
+
+async fn accounting_periods(
+    State(db): State<Database>,
+) -> ApiResult<Json<Vec<ot_store::periods::AccountingPeriod>>> {
+    db.read(|store| store.accounting_periods())
+        .await
+        .map(Json)
+        .map_err(ApiError)
+}
+
+async fn add_accounting_period(
+    State(db): State<Database>,
+    Json(input): Json<ot_store::periods::AccountingPeriodInput>,
+) -> ApiResult<(StatusCode, Json<ot_store::periods::AccountingPeriod>)> {
+    db.write(move |store| store.add_accounting_period(input))
+        .await
+        .map(|period| (StatusCode::CREATED, Json(period)))
+        .map_err(ApiError)
+}
+
+async fn close_accounting_period(
+    State(db): State<Database>,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<ot_store::periods::AccountingPeriod>> {
+    let today = ot_core::setup::today_utc();
+    db.write(move |store| store.close_accounting_period(id, today))
+        .await
+        .map(Json)
+        .map_err(ApiError)
+}
+
+async fn reopen_accounting_period(
+    State(db): State<Database>,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<ot_store::periods::AccountingPeriod>> {
+    db.write(move |store| store.reopen_accounting_period(id))
+        .await
+        .map(Json)
+        .map_err(ApiError)
+}
+
+async fn delete_accounting_period(
+    State(db): State<Database>,
+    Path(id): Path<i64>,
+) -> ApiResult<StatusCode> {
+    db.write(move |store| store.delete_accounting_period(id))
+        .await
+        .map(|()| StatusCode::NO_CONTENT)
+        .map_err(ApiError)
+}
+
+async fn cost_centres(
+    State(db): State<Database>,
+) -> ApiResult<Json<Vec<ot_store::cost_centres::CostCentre>>> {
+    db.read(|store| store.cost_centres())
+        .await
+        .map(Json)
+        .map_err(ApiError)
+}
+
+async fn add_cost_centre(
+    State(db): State<Database>,
+    Json(input): Json<ot_store::cost_centres::CostCentreInput>,
+) -> ApiResult<(StatusCode, Json<ot_store::cost_centres::CostCentre>)> {
+    db.write(move |store| store.add_cost_centre(input))
+        .await
+        .map(|centre| (StatusCode::CREATED, Json(centre)))
+        .map_err(ApiError)
+}
+
+async fn update_cost_centre(
+    State(db): State<Database>,
+    Path(id): Path<i64>,
+    Json(input): Json<ot_store::cost_centres::CostCentreInput>,
+) -> ApiResult<Json<ot_store::cost_centres::CostCentre>> {
+    db.write(move |store| store.update_cost_centre(id, input))
+        .await
+        .map(Json)
+        .map_err(ApiError)
+}
+
+async fn delete_cost_centre(
+    State(db): State<Database>,
+    Path(id): Path<i64>,
+) -> ApiResult<StatusCode> {
+    db.write(move |store| store.delete_cost_centre(id))
+        .await
+        .map(|()| StatusCode::NO_CONTENT)
+        .map_err(ApiError)
+}
+
+async fn accounting_dimensions(
+    State(db): State<Database>,
+) -> ApiResult<Json<Vec<ot_store::cost_centres::AccountingDimension>>> {
+    db.read(|store| store.accounting_dimensions())
+        .await
+        .map(Json)
+        .map_err(ApiError)
+}
+
+async fn add_accounting_dimension(
+    State(db): State<Database>,
+    Json(input): Json<ot_store::cost_centres::NameInput>,
+) -> ApiResult<(
+    StatusCode,
+    Json<ot_store::cost_centres::AccountingDimension>,
+)> {
+    db.write(move |store| store.add_accounting_dimension(input))
+        .await
+        .map(|dimension| (StatusCode::CREATED, Json(dimension)))
+        .map_err(ApiError)
+}
+
+async fn delete_accounting_dimension(
+    State(db): State<Database>,
+    Path(id): Path<i64>,
+) -> ApiResult<StatusCode> {
+    db.write(move |store| store.delete_accounting_dimension(id))
+        .await
+        .map(|()| StatusCode::NO_CONTENT)
+        .map_err(ApiError)
+}
+
+async fn add_dimension_value(
+    State(db): State<Database>,
+    Path(id): Path<i64>,
+    Json(input): Json<ot_store::cost_centres::NameInput>,
+) -> ApiResult<Json<ot_store::cost_centres::AccountingDimension>> {
+    db.write(move |store| store.add_dimension_value(id, input))
+        .await
+        .map(Json)
+        .map_err(ApiError)
+}
+
+async fn delete_dimension_value(
+    State(db): State<Database>,
+    Path(id): Path<i64>,
+) -> ApiResult<StatusCode> {
+    db.write(move |store| store.delete_dimension_value(id))
+        .await
+        .map(|()| StatusCode::NO_CONTENT)
+        .map_err(ApiError)
+}
+
+async fn payment_terms(
+    State(db): State<Database>,
+) -> ApiResult<Json<Vec<ot_store::payment_terms::PaymentTerms>>> {
+    db.read(|store| store.payment_terms())
+        .await
+        .map(Json)
+        .map_err(ApiError)
+}
+
+async fn add_payment_terms(
+    State(db): State<Database>,
+    Json(input): Json<ot_store::payment_terms::PaymentTermsInput>,
+) -> ApiResult<(StatusCode, Json<ot_store::payment_terms::PaymentTerms>)> {
+    db.write(move |store| store.add_payment_terms(input))
+        .await
+        .map(|terms| (StatusCode::CREATED, Json(terms)))
+        .map_err(ApiError)
+}
+
+async fn update_payment_terms(
+    State(db): State<Database>,
+    Path(id): Path<i64>,
+    Json(input): Json<ot_store::payment_terms::PaymentTermsInput>,
+) -> ApiResult<Json<ot_store::payment_terms::PaymentTerms>> {
+    db.write(move |store| store.update_payment_terms(id, input))
+        .await
+        .map(Json)
+        .map_err(ApiError)
+}
+
+async fn delete_payment_terms(
+    State(db): State<Database>,
+    Path(id): Path<i64>,
+) -> ApiResult<StatusCode> {
+    db.write(move |store| store.delete_payment_terms(id))
+        .await
+        .map(|()| StatusCode::NO_CONTENT)
+        .map_err(ApiError)
+}
+
+async fn payment_schedule(
+    State(db): State<Database>,
+    Path(id): Path<i64>,
+    Query(query): Query<ot_store::payment_terms::ScheduleQuery>,
+) -> ApiResult<Json<Vec<ot_store::payment_terms::ScheduledPayment>>> {
+    db.read(move |store| store.payment_schedule(id, &query))
+        .await
+        .map(Json)
+        .map_err(ApiError)
+}
+
 /// Indian states and union territories, for address forms.
 async fn indian_states() -> Json<Vec<&'static str>> {
     Json(
@@ -871,6 +1113,47 @@ fn book_routes() -> Router<AppState> {
             post(update_payment_method).delete(delete_payment_method),
         )
         .route("/currencies", get(currencies))
+        .route("/payment-terms", get(payment_terms).post(add_payment_terms))
+        .route(
+            "/payment-terms/{id}",
+            post(update_payment_terms).delete(delete_payment_terms),
+        )
+        .route("/payment-terms/{id}/schedule", get(payment_schedule))
+        .route("/cost-centres", get(cost_centres).post(add_cost_centre))
+        .route(
+            "/cost-centres/{id}",
+            post(update_cost_centre).delete(delete_cost_centre),
+        )
+        .route(
+            "/accounting-dimensions",
+            get(accounting_dimensions).post(add_accounting_dimension),
+        )
+        .route(
+            "/accounting-dimensions/{id}",
+            delete(delete_accounting_dimension),
+        )
+        .route(
+            "/accounting-dimensions/{id}/values",
+            post(add_dimension_value),
+        )
+        .route("/dimension-values/{id}", delete(delete_dimension_value))
+        .route("/fiscal-years", get(fiscal_years).post(add_fiscal_year))
+        .route("/fiscal-years/next", post(add_next_fiscal_year))
+        .route("/fiscal-years/{id}", delete(delete_fiscal_year))
+        .route("/fiscal-years/{id}/periods", post(add_monthly_periods))
+        .route(
+            "/accounting-periods",
+            get(accounting_periods).post(add_accounting_period),
+        )
+        .route("/accounting-periods/{id}", delete(delete_accounting_period))
+        .route(
+            "/accounting-periods/{id}/close",
+            post(close_accounting_period),
+        )
+        .route(
+            "/accounting-periods/{id}/reopen",
+            post(reopen_accounting_period),
+        )
         .route(
             "/exchange-rates",
             get(exchange_rates)

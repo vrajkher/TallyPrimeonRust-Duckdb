@@ -322,6 +322,43 @@ fn rule(method: &Method, path: &str) -> Option<Rule> {
             Rule::Any(&[(PARTY, Perm::Delete)])
         }
         (false, "/parties/{id}") => Rule::Any(&[(PARTY, Perm::Write)]),
+        // Payment terms are an ERPNext DocType used by parties, so they follow the
+        // party rights.
+        (true, "/payment-terms" | "/payment-terms/{id}/schedule") => {
+            Rule::Any(&[(PARTY, Perm::Read)])
+        }
+        (false, "/payment-terms") => Rule::Any(&[(PARTY, Perm::Create)]),
+        (false, "/payment-terms/{id}") if *method == Method::DELETE => {
+            Rule::Any(&[(PARTY, Perm::Delete)])
+        }
+        (false, "/payment-terms/{id}") => Rule::Any(&[(PARTY, Perm::Write)]),
+        // Cost centres and dimensions are ERPNext DocTypes that sit beside the chart,
+        // so they follow the account rights.
+        (true, "/cost-centres" | "/accounting-dimensions") => Rule::Any(&[(ACCOUNT, Perm::Read)]),
+        (
+            false,
+            "/cost-centres" | "/accounting-dimensions" | "/accounting-dimensions/{id}/values",
+        ) => Rule::Any(&[(ACCOUNT, Perm::Create)]),
+        (false, "/cost-centres/{id}") if *method != Method::DELETE => {
+            Rule::Any(&[(ACCOUNT, Perm::Write)])
+        }
+        (
+            false,
+            "/cost-centres/{id}" | "/accounting-dimensions/{id}" | "/dimension-values/{id}",
+        ) => Rule::Any(&[(ACCOUNT, Perm::Delete)]),
+        // Fiscal years and periods are ERPNext DocTypes; here they are accounting settings.
+        (true, "/fiscal-years" | "/accounting-periods") => Rule::Any(&[(SETTINGS, Perm::Read)]),
+        (
+            false,
+            "/fiscal-years"
+            | "/fiscal-years/next"
+            | "/fiscal-years/{id}"
+            | "/fiscal-years/{id}/periods"
+            | "/accounting-periods"
+            | "/accounting-periods/{id}"
+            | "/accounting-periods/{id}/close"
+            | "/accounting-periods/{id}/reopen",
+        ) => Rule::Any(&[(SETTINGS, Perm::Write)]),
         (true, "/payment-methods") => Rule::Any(&[(PAYMENT_METHOD, Perm::Read)]),
         (false, "/payment-methods") => Rule::Any(&[(PAYMENT_METHOD, Perm::Create)]),
         (false, "/payment-methods/{id}") if *method == Method::DELETE => {

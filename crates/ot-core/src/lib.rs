@@ -8,6 +8,8 @@ pub mod auth;
 pub mod doc;
 pub mod ledger;
 pub mod money;
+pub mod payment_terms;
+pub mod periods;
 mod permissions_table;
 pub mod regional;
 pub mod series;

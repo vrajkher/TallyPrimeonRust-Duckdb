@@ -116,6 +116,15 @@ button.nav-link { width: 100%; border: 0; background: none; text-align: left; }
 .tax-row select { flex: 1 1 180px; min-width: 0; }
 .masters-section { display: grid; gap: 14px; }
 .masters-section h2 { margin: 0; font-size: 18px; }
+.section-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.actions-cell { display: flex; gap: 14px; justify-content: flex-end; }
+.list-view tr.closed td { color: var(--muted); }
+.centre-tree tr.group td:first-child { font-weight: 700; }
+.dimension { display: grid; gap: 8px; padding: 12px 0; border-top: 1px solid var(--line); }
+.dimension h3 { margin: 0; font-size: 15px; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.chips li { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: var(--sage); font-size: 13px; }
+.inline-form > input { flex: 1 1 160px; min-height: 40px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); }
 .inline-form { display: flex; align-items: end; gap: 12px; flex-wrap: wrap; }
 .inline-form .field { flex: 1 1 150px; }
 .rate-form > span { padding-bottom: 10px; font-weight: 650; }

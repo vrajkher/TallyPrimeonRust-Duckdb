@@ -1,7 +1,7 @@
 //! Parties: customers and suppliers with their address (roadmap step 1.5).
 
 use leptos::{prelude::*, task::spawn_local};
-use ot_api_types::{Address, Party, PartyInput};
+use ot_api_types::{Address, Party, PartyInput, PaymentTerms};
 
 use crate::api::{self, ApiError};
 
@@ -35,6 +35,7 @@ struct Form {
     state: RwSignal<String>,
     country: RwSignal<String>,
     postal_code: RwSignal<String>,
+    terms: RwSignal<String>,
 }
 
 impl Form {
@@ -55,6 +56,7 @@ impl Form {
             state: text(),
             country: RwSignal::new("India".into()),
             postal_code: text(),
+            terms: text(),
         }
     }
 
@@ -87,6 +89,12 @@ impl Form {
             .set(address.map_or_else(|| "India".into(), |a| a.country.clone()));
         self.postal_code
             .set(text(address.and_then(|a| a.postal_code.as_ref())));
+        self.terms.set(
+            party
+                .and_then(|p| p.payment_terms_id)
+                .map(|id| id.to_string())
+                .unwrap_or_default(),
+        );
     }
 
     /// The input to send. An address is sent only once its first line is filled in.
@@ -109,6 +117,7 @@ impl Form {
             address,
             gst_type: get(self.gst_type),
             gstin: optional(get(self.gstin)),
+            payment_terms_id: self.terms.get_untracked().parse().ok(),
             revision: self.revision.get_untracked(),
             ..Default::default()
         }
@@ -125,6 +134,7 @@ pub fn PartiesView(on_signed_out: Callback<()>) -> impl IntoView {
     let busy = RwSignal::new(false);
     let countries = RwSignal::new(Vec::<String>::new());
     let states = RwSignal::new(Vec::<String>::new());
+    let all_terms = RwSignal::new(Vec::<PaymentTerms>::new());
     let form = Form::new();
 
     // Shows `done` only once the list is refreshed, so a message never describes
@@ -152,6 +162,9 @@ pub fn PartiesView(on_signed_out: Callback<()>) -> impl IntoView {
         }
         if let Ok(list) = api::indian_states().await {
             states.set(list);
+        }
+        if let Ok(list) = api::payment_terms().await {
+            all_terms.set(list);
         }
     });
 
@@ -263,6 +276,20 @@ pub fn PartiesView(on_signed_out: Callback<()>) -> impl IntoView {
                         </label>
                     </Show>
                 </div>
+                <label class="field">
+                    <span>"Payment terms"</span>
+                    <select aria-label="Payment terms" bind:value=form.terms>
+                        <option value="">"None"</option>
+                        {move || all_terms.get().into_iter().map(|t| {
+                            let key = t.id.to_string();
+                            let selected = {
+                                let key = key.clone();
+                                move || form.terms.get() == key
+                            };
+                            view! { <option value=key selected=selected>{t.name}</option> }
+                        }).collect_view()}
+                    </select>
+                </label>
                 <fieldset class="address">
                     <legend>"Address (optional)"</legend>
                     <label class="field">

@@ -29,6 +29,12 @@ pub enum Action {
     Taxes,
     /// Alt+M: payment methods and exchange rates.
     Money,
+    /// Alt+Y: fiscal years and accounting periods.
+    Periods,
+    /// Alt+K: cost centres and dimensions.
+    CostCentres,
+    /// Alt+R: payment terms.
+    Terms,
     /// `/`: focus the list search.
     Search,
     /// Ctrl+A: accept (save) the open form, as in Tally.
@@ -75,6 +81,9 @@ pub fn action(key: &str, mods: Modifiers, typing: bool) -> Option<Action> {
         "i" | "I" if mods.alt && !mods.ctrl && !mods.meta => Some(Action::Items),
         "t" | "T" if mods.alt && !mods.ctrl && !mods.meta => Some(Action::Taxes),
         "m" | "M" if mods.alt && !mods.ctrl && !mods.meta => Some(Action::Money),
+        "y" | "Y" if mods.alt && !mods.ctrl && !mods.meta => Some(Action::Periods),
+        "k" | "K" if mods.alt && !mods.ctrl && !mods.meta => Some(Action::CostCentres),
+        "r" | "R" if mods.alt && !mods.ctrl && !mods.meta => Some(Action::Terms),
         "c" | "C" if mods.alt && !mods.ctrl && !mods.meta => Some(Action::Create),
         _ => None,
     }
@@ -131,6 +140,9 @@ mod tests {
         assert_eq!(action("I", alt, false), Some(Action::Items));
         assert_eq!(action("t", alt, true), Some(Action::Taxes));
         assert_eq!(action("M", alt, false), Some(Action::Money));
+        assert_eq!(action("y", alt, false), Some(Action::Periods));
+        assert_eq!(action("k", alt, false), Some(Action::CostCentres));
+        assert_eq!(action("R", alt, false), Some(Action::Terms));
         assert_eq!(action("C", alt, true), Some(Action::Create));
         assert_eq!(action("Escape", NONE, true), Some(Action::Back));
         assert_eq!(action("a", NONE, false), None);

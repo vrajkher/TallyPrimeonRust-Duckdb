@@ -129,6 +129,9 @@ pub struct PartyInput {
     pub gst_type: GstType,
     #[serde(default)]
     pub gstin: Option<String>,
+    /// The payment terms its invoices use.
+    #[serde(default)]
+    pub payment_terms_id: Option<i64>,
     #[serde(default)]
     pub revision: Option<i32>,
 }
@@ -147,6 +150,8 @@ pub struct Party {
     pub tax_id: Option<String>,
     pub gst_type: GstType,
     pub gstin: Option<String>,
+    pub payment_terms_id: Option<i64>,
+    pub payment_terms_name: Option<String>,
     pub revision: i32,
 }
 
@@ -229,6 +234,7 @@ struct Clean {
     tax_id: Option<String>,
     gst_type: GstType,
     gstin: Option<String>,
+    payment_terms_id: Option<i64>,
 }
 
 fn clean(conn: &Connection, input: &PartyInput) -> Result<Clean, StoreError> {
@@ -295,6 +301,7 @@ fn clean(conn: &Connection, input: &PartyInput) -> Result<Clean, StoreError> {
         tax_id: optional(input.tax_id.as_deref(), "Tax ID", 40)?,
         gst_type: input.gst_type,
         gstin,
+        payment_terms_id: crate::payment_terms::check_terms(conn, input.payment_terms_id)?,
     })
 }
 
@@ -370,8 +377,9 @@ const PARTY_SELECT: &str = "
     SELECT p.id, p.name, p.role, p.email, p.phone, p.default_ledger_id, l.name, p.currency,
            p.tax_id, p.gst_type, p.gstin, p.revision,
            a.id, a.address_line1, a.address_line2, a.city, a.state, a.country, a.postal_code,
-           a.email, a.phone, a.display, a.place_of_supply
+           a.email, a.phone, a.display, a.place_of_supply, p.payment_terms_id, t.name
     FROM parties p
+    LEFT JOIN payment_terms t ON t.id = p.payment_terms_id
     LEFT JOIN ledgers l ON l.id = p.default_ledger_id
     LEFT JOIN addresses a ON a.id = p.address_id";
 
@@ -409,6 +417,8 @@ fn read_party(row: &duckdb::Row<'_>) -> duckdb::Result<Party> {
         gst_type: GstType::from_key(&gst_type).unwrap_or_default(),
         gstin: row.get(10)?,
         revision: row.get(11)?,
+        payment_terms_id: row.get(23)?,
+        payment_terms_name: row.get(24)?,
         address,
     })
 }
@@ -471,8 +481,8 @@ impl Store {
         let address_id = save_address(&tx, None, &party.address)?;
         let id: i64 = tx.query_row(
             "INSERT INTO parties (name, name_key, role, email, phone, address_id,
-                 default_ledger_id, currency, tax_id, gst_type, gstin)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+                 default_ledger_id, currency, tax_id, gst_type, gstin, payment_terms_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
             params![
                 party.name,
                 name_key(&party.name),
@@ -485,6 +495,7 @@ impl Store {
                 party.tax_id,
                 party.gst_type.key(),
                 party.gstin,
+                party.payment_terms_id,
             ],
             |row| row.get(0),
         )?;
@@ -528,7 +539,7 @@ impl Store {
         tx.execute(
             "UPDATE parties SET name = ?, name_key = ?, role = ?, email = ?, phone = ?,
                  address_id = ?, default_ledger_id = ?, currency = ?, tax_id = ?,
-                 gst_type = ?, gstin = ?, revision = revision + 1
+                 gst_type = ?, gstin = ?, payment_terms_id = ?, revision = revision + 1
              WHERE id = ?",
             params![
                 party.name,
@@ -542,6 +553,7 @@ impl Store {
                 party.tax_id,
                 party.gst_type.key(),
                 party.gstin,
+                party.payment_terms_id,
                 id,
             ],
         )?;

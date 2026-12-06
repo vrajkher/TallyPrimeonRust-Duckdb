@@ -87,6 +87,21 @@ pub enum Command {
     /// Exchange rates between currencies.
     #[command(subcommand)]
     Rate(RateCommand),
+    /// Fiscal years.
+    #[command(subcommand, name = "fiscal-year")]
+    FiscalYear(FiscalYearCommand),
+    /// Accounting periods: close a month to refuse postings dated in it.
+    #[command(subcommand)]
+    Period(PeriodCommand),
+    /// Cost centres, as a tree under the company.
+    #[command(subcommand, name = "cost-centre")]
+    CostCentre(CostCentreCommand),
+    /// Accounting dimensions such as Branch or Project, and their values.
+    #[command(subcommand)]
+    Dimension(DimensionCommand),
+    /// Payment terms: when invoices fall due.
+    #[command(subcommand)]
+    Terms(TermsCommand),
     /// Payment methods: cash, bank and transfers.
     #[command(subcommand, name = "payment-method")]
     PaymentMethod(PaymentMethodCommand),
@@ -133,6 +148,111 @@ pub enum ItemCommand {
     },
     /// Delete an item by its ID, as `item list --json` shows it.
     Delete { id: i64 },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum CostCentreCommand {
+    /// Show the cost centre tree.
+    List,
+    /// Add a cost centre under a group, by the group's name.
+    Add {
+        name: String,
+        /// The group it goes under (default: the company root).
+        #[arg(long)]
+        under: Option<String>,
+        /// Make it a group that holds other centres.
+        #[arg(long)]
+        group: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DimensionCommand {
+    /// List the dimensions and their values.
+    List,
+    /// Add a dimension, e.g. Branch.
+    Add { name: String },
+    /// Add a value to a dimension, e.g. `dimension add-value Branch Surat`.
+    AddValue { dimension: String, value: String },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum TermsCommand {
+    /// List the payment terms.
+    List,
+    /// Show when an invoice would fall due under some terms.
+    Schedule {
+        /// The terms' name, e.g. "Net 30".
+        terms: String,
+        /// The invoice amount.
+        amount: String,
+        /// The invoice date, YYYY-MM-DD (today if not given).
+        #[arg(long)]
+        date: Option<String>,
+    },
+}
+
+fn centre_lines(
+    centres: &[ot_store::cost_centres::CostCentre],
+    parent: Option<i64>,
+    depth: usize,
+    out: &mut Vec<String>,
+) {
+    for centre in centres.iter().filter(|c| c.parent_id == parent) {
+        out.push(format!(
+            "{}{}{}",
+            "  ".repeat(depth),
+            centre.name,
+            if centre.is_group { "/" } else { "" }
+        ));
+        if depth < 32 {
+            centre_lines(centres, Some(centre.id), depth + 1, out);
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum FiscalYearCommand {
+    /// List the fiscal years.
+    List,
+    /// Add the year after the latest one.
+    Next,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PeriodCommand {
+    /// List the accounting periods.
+    List,
+    /// Add a period for each month of a fiscal year, by its name, e.g. 2026-2027.
+    Months { fiscal_year: String },
+    /// Close a period by its name, e.g. "Apr 2026". Postings dated in it are refused.
+    Close { name: String },
+    /// Reopen a closed period.
+    Reopen { name: String },
+}
+
+fn period_id(store: &Store, name: &str) -> Result<i64, CliError> {
+    store
+        .accounting_periods()?
+        .into_iter()
+        .find(|p| p.name.eq_ignore_ascii_case(name.trim()))
+        .map(|p| p.id)
+        .ok_or_else(|| {
+            CliError::new(
+                ExitCode::Missing,
+                format!("No accounting period named {name}."),
+            )
+        })
+}
+
+fn period_text(p: &ot_store::periods::AccountingPeriod) -> String {
+    format!(
+        "{:<12} {} to {}{}",
+        p.name,
+        p.start_date,
+        p.end_date,
+        if p.closed { "  (closed)" } else { "" }
+    )
 }
 
 #[derive(Debug, Subcommand)]
@@ -631,6 +751,223 @@ pub fn run(cli: &Cli, command: &Command, input: &mut dyn BufRead) -> Result<Outp
             Ok(Output::new(
                 format!("Deleted item {id}."),
                 json!({"deleted": id}),
+            ))
+        }
+        Command::CostCentre(CostCentreCommand::List) => {
+            let rows = open_existing(&path)?.cost_centres()?;
+            let mut lines = Vec::new();
+            centre_lines(&rows, None, 0, &mut lines);
+            Ok(Output::new(lines.join("\n"), &rows))
+        }
+        Command::CostCentre(CostCentreCommand::Add { name, under, group }) => {
+            let mut store = open_existing(&path)?;
+            let centres = store.cost_centres()?;
+            let parent = match under {
+                Some(under) => centres
+                    .iter()
+                    .find(|c| c.name.eq_ignore_ascii_case(under.trim()))
+                    .ok_or_else(|| {
+                        CliError::new(ExitCode::Missing, format!("No cost centre named {under}."))
+                    })?,
+                None => centres
+                    .iter()
+                    .find(|c| c.parent_id.is_none())
+                    .ok_or_else(|| {
+                        CliError::new(ExitCode::Missing, "The book has no root cost centre.")
+                    })?,
+            };
+            let centre = store.add_cost_centre(ot_store::cost_centres::CostCentreInput {
+                name: name.clone(),
+                parent_id: Some(parent.id),
+                is_group: *group,
+                ..Default::default()
+            })?;
+            Ok(Output::new(
+                format!("Added cost centre {} under {}.", centre.name, parent.name),
+                &centre,
+            ))
+        }
+        Command::Dimension(DimensionCommand::List) => {
+            let rows = open_existing(&path)?.accounting_dimensions()?;
+            let text = rows
+                .iter()
+                .map(|d| {
+                    let values = d.values.iter().map(|v| v.name.as_str()).collect::<Vec<_>>();
+                    format!("{}: {}", d.name, values.join(", "))
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            Ok(Output::new(text, &rows))
+        }
+        Command::Dimension(DimensionCommand::Add { name }) => {
+            let dimension = open_existing(&path)?.add_accounting_dimension(
+                ot_store::cost_centres::NameInput { name: name.clone() },
+            )?;
+            Ok(Output::new(
+                format!("Added the dimension {}.", dimension.name),
+                &dimension,
+            ))
+        }
+        Command::Dimension(DimensionCommand::AddValue { dimension, value }) => {
+            let mut store = open_existing(&path)?;
+            let id = store
+                .accounting_dimensions()?
+                .into_iter()
+                .find(|d| d.name.eq_ignore_ascii_case(dimension.trim()))
+                .map(|d| d.id)
+                .ok_or_else(|| {
+                    CliError::new(
+                        ExitCode::Missing,
+                        format!("No dimension named {dimension}."),
+                    )
+                })?;
+            let saved = store.add_dimension_value(
+                id,
+                ot_store::cost_centres::NameInput {
+                    name: value.clone(),
+                },
+            )?;
+            Ok(Output::new(
+                format!("Added {value} to {}.", saved.name),
+                &saved,
+            ))
+        }
+        Command::Terms(TermsCommand::List) => {
+            let rows = open_existing(&path)?.payment_terms()?;
+            let text = rows
+                .iter()
+                .map(|t| {
+                    let parts = t
+                        .terms
+                        .iter()
+                        .map(|term| match term.due_basis {
+                            ot_core::payment_terms::DueBasis::DaysAfterInvoice => format!(
+                                "{}% in {} days",
+                                term.invoice_portion.normalize(),
+                                term.credit_days
+                            ),
+                            ot_core::payment_terms::DueBasis::DaysAfterMonthEnd => format!(
+                                "{}% {} days after month end",
+                                term.invoice_portion.normalize(),
+                                term.credit_days
+                            ),
+                            ot_core::payment_terms::DueBasis::MonthsAfterMonthEnd => format!(
+                                "{}% at the end of month +{}",
+                                term.invoice_portion.normalize(),
+                                term.credit_months
+                            ),
+                        })
+                        .collect::<Vec<_>>();
+                    format!("{:<20} {}", t.name, parts.join(", "))
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            Ok(Output::new(text, &rows))
+        }
+        Command::Terms(TermsCommand::Schedule {
+            terms,
+            amount,
+            date,
+        }) => {
+            let store = open_existing(&path)?;
+            let id = store
+                .payment_terms()?
+                .into_iter()
+                .find(|t| t.name.eq_ignore_ascii_case(terms.trim()))
+                .map(|t| t.id)
+                .ok_or_else(|| {
+                    CliError::new(
+                        ExitCode::Missing,
+                        format!("No payment terms named {terms}."),
+                    )
+                })?;
+            let date = date
+                .clone()
+                .unwrap_or_else(|| ot_core::setup::today_utc().to_string());
+            let plan = store.payment_schedule(
+                id,
+                &ot_store::payment_terms::ScheduleQuery {
+                    date,
+                    amount: amount.clone(),
+                },
+            )?;
+            let text = plan
+                .iter()
+                .map(|p| format!("{}  {:>14}  ({}%)", p.due_date, p.amount, p.invoice_portion))
+                .collect::<Vec<_>>()
+                .join("\n");
+            Ok(Output::new(text, &plan))
+        }
+        Command::FiscalYear(FiscalYearCommand::List) => {
+            let rows = open_existing(&path)?.fiscal_years()?;
+            let text = rows
+                .iter()
+                .map(|y| {
+                    format!(
+                        "{:<10} {} to {}{}",
+                        y.name,
+                        y.start_date,
+                        y.end_date,
+                        if y.is_short_year {
+                            "  (short year)"
+                        } else {
+                            ""
+                        }
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            Ok(Output::new(text, &rows))
+        }
+        Command::FiscalYear(FiscalYearCommand::Next) => {
+            let year = open_existing(&path)?.add_next_fiscal_year()?;
+            Ok(Output::new(
+                format!(
+                    "Added fiscal year {}: {} to {}.",
+                    year.name, year.start_date, year.end_date
+                ),
+                &year,
+            ))
+        }
+        Command::Period(PeriodCommand::List) => {
+            let rows = open_existing(&path)?.accounting_periods()?;
+            let text = rows.iter().map(period_text).collect::<Vec<_>>().join("\n");
+            Ok(Output::new(text, &rows))
+        }
+        Command::Period(PeriodCommand::Months { fiscal_year }) => {
+            let mut store = open_existing(&path)?;
+            let year = store
+                .fiscal_years()?
+                .into_iter()
+                .find(|y| y.name == fiscal_year.trim())
+                .ok_or_else(|| {
+                    CliError::new(
+                        ExitCode::Missing,
+                        format!("No fiscal year named {fiscal_year}."),
+                    )
+                })?;
+            let added = store.add_monthly_periods(year.id)?;
+            Ok(Output::new(
+                format!("Added {} monthly periods to {}.", added.len(), year.name),
+                &added,
+            ))
+        }
+        Command::Period(PeriodCommand::Close { name }) => {
+            let mut store = open_existing(&path)?;
+            let id = period_id(&store, name)?;
+            let period = store.close_accounting_period(id, ot_core::setup::today_utc())?;
+            Ok(Output::new(
+                format!("Closed {}.", period_text(&period)),
+                &period,
+            ))
+        }
+        Command::Period(PeriodCommand::Reopen { name }) => {
+            let mut store = open_existing(&path)?;
+            let id = period_id(&store, name)?;
+            let period = store.reopen_accounting_period(id)?;
+            Ok(Output::new(
+                format!("Reopened {}.", period_text(&period)),
+                &period,
             ))
         }
         Command::Rate(RateCommand::List) => {
@@ -1543,6 +1880,76 @@ mod tests {
             "{}",
             methods.text
         );
+    }
+
+    #[test]
+    fn fiscal_years_and_periods_from_the_command_line() {
+        let dir = temp("periods");
+        exec(&dir, &["migrate"], "").unwrap();
+        {
+            let mut store = Store::open(&dir.join("book.duckdb")).unwrap();
+            let setup: ot_store::chart::CompanySetup = serde_json::from_value(json!({
+                "company_name": "Shree Traders", "country": "India", "bank_name": "HDFC Bank",
+                "fiscal_year_start": "2024-04-01"
+            }))
+            .unwrap();
+            store
+                .setup_company(setup, ot_core::setup::today_utc())
+                .unwrap();
+        }
+        let years = exec(&dir, &["fiscal-year", "list"], "").unwrap();
+        assert!(years.text.starts_with("2024-2025"), "{}", years.text);
+        let next = exec(&dir, &["fiscal-year", "next"], "").unwrap();
+        assert!(next.text.contains("2025-2026"), "{}", next.text);
+        let months = exec(&dir, &["period", "months", "2024-2025"], "").unwrap();
+        assert!(
+            months.text.starts_with("Added 12 monthly periods"),
+            "{}",
+            months.text
+        );
+        let closed = exec(&dir, &["period", "close", "apr 2024"], "").unwrap();
+        assert!(closed.text.contains("(closed)"), "{}", closed.text);
+        exec(&dir, &["period", "reopen", "Apr 2024"], "").unwrap();
+        let missing = exec(&dir, &["period", "close", "Apr 1999"], "");
+        assert_eq!(missing.unwrap_err().code, ExitCode::Missing);
+    }
+
+    #[test]
+    fn cost_centres_dimensions_and_terms_from_the_command_line() {
+        let dir = temp("centres");
+        exec(&dir, &["migrate"], "").unwrap();
+        exec(&dir, &["cost-centre", "add", "Branches", "--group"], "").unwrap();
+        exec(
+            &dir,
+            &["cost-centre", "add", "Surat", "--under", "branches"],
+            "",
+        )
+        .unwrap();
+        let tree = exec(&dir, &["cost-centre", "list"], "").unwrap();
+        assert_eq!(tree.text, "Local book/\n  Branches/\n    Surat");
+        let leaf = exec(
+            &dir,
+            &["cost-centre", "add", "Counter", "--under", "Surat"],
+            "",
+        );
+        assert_eq!(leaf.unwrap_err().code, ExitCode::Invalid);
+        exec(&dir, &["dimension", "add", "Project"], "").unwrap();
+        exec(&dir, &["dimension", "add-value", "project", "Fit-out"], "").unwrap();
+        let dims = exec(&dir, &["dimension", "list"], "").unwrap();
+        assert_eq!(dims.text, "Project: Fit-out");
+        let terms = exec(&dir, &["terms", "list"], "").unwrap();
+        assert!(
+            terms.text.contains("Net 30               100% in 30 days"),
+            "{}",
+            terms.text
+        );
+        let plan = exec(
+            &dir,
+            &["terms", "schedule", "net 30", "500", "--date", "2026-04-10"],
+            "",
+        )
+        .unwrap();
+        assert_eq!(plan.text, "2026-05-10          500.00  (100%)");
     }
 
     #[test]

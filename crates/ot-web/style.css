@@ -108,7 +108,7 @@ button.nav-link { width: 100%; border: 0; background: none; text-align: left; }
 .masters h2 { margin: 6px 0 0; font-size: 15px; }
 .masters p.muted { font-size: 13px; line-height: 1.45; }
 .mini-form { display: grid; gap: 8px; }
-.mini-form input:not([type=checkbox]) { min-height: 38px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); }
+.mini-form input:not([type=checkbox]), .mini-form select { min-height: 38px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); }
 .group-list { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; font-size: 13px; }
 .conversion { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; }
 .conversion select, .conversion input { min-height: 36px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); }

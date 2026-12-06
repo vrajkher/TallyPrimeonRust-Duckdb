@@ -11,7 +11,9 @@ pub fn SeriesView(on_signed_out: Callback<()>) -> impl IntoView {
     let types = RwSignal::new(Vec::<SeriesType>::new());
     let message = RwSignal::new(None::<(bool, String)>);
 
-    let reload = move || {
+    // Shows `done` only once the list is refreshed, so a message never describes
+    // a change the list does not show yet.
+    let reload = move |done: Option<String>| {
         spawn_local(async move {
             let result = api::number_series().await;
             if let Err(error) = &result
@@ -21,9 +23,12 @@ pub fn SeriesView(on_signed_out: Callback<()>) -> impl IntoView {
                 return;
             }
             rows.set(Some(result));
+            if let Some(text) = done {
+                message.set(Some((false, text)));
+            }
         });
     };
-    reload();
+    reload(None);
     spawn_local(async move {
         if let Ok(list) = api::series_types().await {
             types.set(list);
@@ -40,8 +45,7 @@ pub fn SeriesView(on_signed_out: Callback<()>) -> impl IntoView {
 
     let report = move |result: Result<String, ApiError>| match result {
         Ok(text) => {
-            message.set(Some((false, text)));
-            reload();
+            reload(Some(text));
         }
         Err(error) if error.signed_out => on_signed_out.run(()),
         Err(error) => message.set(Some((true, error.message))),

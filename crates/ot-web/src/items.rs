@@ -175,7 +175,9 @@ pub fn ItemsView(on_signed_out: Callback<()>) -> impl IntoView {
     let ledgers = RwSignal::new(Vec::<LedgerAccount>::new());
     let form = Form::new();
 
-    let reload = move || {
+    // Shows `done` only once the list is refreshed, so a message never describes
+    // a change the list does not show yet.
+    let reload = move |done: Option<String>| {
         let q = search.get_untracked();
         spawn_local(async move {
             let result = api::items(&q).await;
@@ -186,6 +188,9 @@ pub fn ItemsView(on_signed_out: Callback<()>) -> impl IntoView {
                 return;
             }
             rows.set(Some(result));
+            if let Some(text) = done {
+                message.set(Some((false, text)));
+            }
         });
     };
     let reload_masters = move || {
@@ -201,7 +206,7 @@ pub fn ItemsView(on_signed_out: Callback<()>) -> impl IntoView {
             }
         });
     };
-    reload();
+    reload(None);
     reload_masters();
     spawn_local(async move {
         if let Ok(chart) = api::chart_of_accounts().await {
@@ -222,12 +227,11 @@ pub fn ItemsView(on_signed_out: Callback<()>) -> impl IntoView {
 
     let report = move |result: Result<String, ApiError>, close: bool| match result {
         Ok(text) => {
-            message.set(Some((false, text)));
             if close {
                 editing.set(false);
                 form.load(None);
             }
-            reload();
+            reload(Some(text));
             reload_masters();
         }
         Err(error) if error.signed_out => on_signed_out.run(()),
@@ -261,7 +265,7 @@ pub fn ItemsView(on_signed_out: Callback<()>) -> impl IntoView {
     };
     let find = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
-        reload();
+        reload(None);
     };
 
     // The units and groups panel.
@@ -269,6 +273,7 @@ pub fn ItemsView(on_signed_out: Callback<()>) -> impl IntoView {
     let new_unit_whole = RwSignal::new(false);
     let new_group = RwSignal::new(String::new());
     let new_group_hsn = RwSignal::new(String::new());
+    let new_group_tax = RwSignal::new(String::new());
     let add_unit = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
         let (name, whole) = (new_unit.get_untracked(), new_unit_whole.get_untracked());
@@ -287,11 +292,13 @@ pub fn ItemsView(on_signed_out: Callback<()>) -> impl IntoView {
             new_group.get_untracked(),
             optional(new_group_hsn.get_untracked()),
         );
+        let tax = new_group_tax.get_untracked().parse().ok();
         spawn_local(async move {
-            let result = api::add_item_group(name.trim(), hsn).await;
+            let result = api::add_item_group(name.trim(), hsn, tax).await;
             if result.is_ok() {
                 new_group.set(String::new());
                 new_group_hsn.set(String::new());
+                new_group_tax.set(String::new());
             }
             report(
                 result.map(|g| format!("Added the item group {}.", g.name)),
@@ -544,12 +551,18 @@ pub fn ItemsView(on_signed_out: Callback<()>) -> impl IntoView {
                 <h2>"Item groups"</h2>
                 <ul class="group-list">
                     {move || groups.get().into_iter().map(|g| view! {
-                        <li>{g.name}<span class="muted">{g.hsn_code.map(|h| format!(" HSN {h}")).unwrap_or_default()}</span></li>
+                        <li>{g.name}<span class="muted">{g.hsn_code.map(|h| format!(" HSN {h}")).unwrap_or_default()}{g.tax_name.map(|t| format!(" · {t}")).unwrap_or_default()}</span></li>
                     }).collect_view()}
                 </ul>
                 <form class="mini-form" on:submit=add_group>
                     <input aria-label="New item group" required bind:value=new_group placeholder="New group, e.g. Grains"/>
                     <input aria-label="Group HSN code" inputmode="numeric" bind:value=new_group_hsn placeholder="HSN code (optional)"/>
+                    <select aria-label="Group tax" bind:value=new_group_tax>
+                        <option value="">"No tax"</option>
+                        {move || taxes.get().into_iter().map(|t| view! {
+                            <option value=t.id.to_string()>{format!("{} ({}%)", t.name, t.total_rate)}</option>
+                        }).collect_view()}
+                    </select>
                     <button class="button" type="submit">"Add group"</button>
                 </form>
             </aside>

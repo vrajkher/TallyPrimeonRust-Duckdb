@@ -127,7 +127,9 @@ pub fn PartiesView(on_signed_out: Callback<()>) -> impl IntoView {
     let states = RwSignal::new(Vec::<String>::new());
     let form = Form::new();
 
-    let reload = move || {
+    // Shows `done` only once the list is refreshed, so a message never describes
+    // a change the list does not show yet.
+    let reload = move |done: Option<String>| {
         let (role, q) = (role_filter.get_untracked(), search.get_untracked());
         spawn_local(async move {
             let result = api::parties(&role, &q).await;
@@ -138,9 +140,12 @@ pub fn PartiesView(on_signed_out: Callback<()>) -> impl IntoView {
                 return;
             }
             rows.set(Some(result));
+            if let Some(text) = done {
+                message.set(Some((false, text)));
+            }
         });
     };
-    reload();
+    reload(None);
     spawn_local(async move {
         if let Ok(list) = api::countries().await {
             countries.set(list);
@@ -152,10 +157,9 @@ pub fn PartiesView(on_signed_out: Callback<()>) -> impl IntoView {
 
     let report = move |result: Result<String, ApiError>| match result {
         Ok(text) => {
-            message.set(Some((false, text)));
             editing.set(false);
             form.clear();
-            reload();
+            reload(Some(text));
         }
         Err(error) if error.signed_out => on_signed_out.run(()),
         Err(error) => message.set(Some((true, error.message))),
@@ -183,7 +187,7 @@ pub fn PartiesView(on_signed_out: Callback<()>) -> impl IntoView {
     };
     let filter = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
-        reload();
+        reload(None);
     };
     let open = move |party: Party| {
         form.load(Some(&party));
@@ -317,7 +321,7 @@ pub fn PartiesView(on_signed_out: Callback<()>) -> impl IntoView {
         <form class="filters party-filters" on:submit=filter>
             <label class="field">
                 <span>"Role"</span>
-                <select aria-label="Show parties by role" bind:value=role_filter on:change=move |_| reload()>
+                <select aria-label="Show parties by role" bind:value=role_filter on:change=move |_| reload(None)>
                     <option value="">"All parties"</option>
                     <option value="customer">"Customers"</option>
                     <option value="supplier">"Suppliers"</option>

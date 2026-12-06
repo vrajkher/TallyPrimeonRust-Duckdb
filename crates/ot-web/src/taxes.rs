@@ -28,7 +28,9 @@ pub fn TaxesView(on_signed_out: Callback<()>) -> impl IntoView {
     let name = RwSignal::new(String::new());
     let details = RwSignal::new(Vec::<Row>::new());
 
-    let reload = move || {
+    // Shows `done` only once the list is refreshed, so a message never describes
+    // a change the list does not show yet.
+    let reload = move |done: Option<String>| {
         spawn_local(async move {
             let result = api::taxes().await;
             if let Err(error) = &result
@@ -38,9 +40,12 @@ pub fn TaxesView(on_signed_out: Callback<()>) -> impl IntoView {
                 return;
             }
             rows.set(Some(result));
+            if let Some(text) = done {
+                message.set(Some((false, text)));
+            }
         });
     };
-    reload();
+    reload(None);
     spawn_local(async move {
         if let Ok(chart) = api::chart_of_accounts().await {
             ledgers.set(chart.ledgers);
@@ -49,9 +54,8 @@ pub fn TaxesView(on_signed_out: Callback<()>) -> impl IntoView {
 
     let report = move |result: Result<String, ApiError>| match result {
         Ok(text) => {
-            message.set(Some((false, text)));
             editing.set(false);
-            reload();
+            reload(Some(text));
         }
         Err(error) if error.signed_out => on_signed_out.run(()),
         Err(error) => message.set(Some((true, error.message))),

@@ -292,10 +292,14 @@ pub async fn item_groups() -> Result<Vec<ItemGroup>, ApiError> {
     get("/api/v1/item-groups").await
 }
 
-pub async fn add_item_group(name: &str, hsn_code: Option<String>) -> Result<ItemGroup, ApiError> {
+pub async fn add_item_group(
+    name: &str,
+    hsn_code: Option<String>,
+    tax_id: Option<i64>,
+) -> Result<ItemGroup, ApiError> {
     post(
         "/api/v1/item-groups",
-        &serde_json::json!({"name": name, "hsn_code": hsn_code}),
+        &serde_json::json!({"name": name, "hsn_code": hsn_code, "tax_id": tax_id}),
     )
     .await
 }

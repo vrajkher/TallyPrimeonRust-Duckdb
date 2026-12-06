@@ -516,7 +516,8 @@ async fn mcp_offers_the_node_connector_catalogue() {
 
     let read_only = mcp(&app, LOCAL, &[], "tools/list", json!({})).await;
     let tools = read_only.body["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 13);
+    // The Node connector's 13 read tools, and the 16 read-only master tools.
+    assert_eq!(tools.len(), 13 + 16);
     assert!(
         tools
             .iter()
@@ -535,7 +536,11 @@ async fn mcp_offers_the_node_connector_catalogue() {
         json!({}),
     )
     .await;
-    assert_eq!(all.body["result"]["tools"].as_array().unwrap().len(), 25);
+    // The Node connector's 25 tools, and the 24 master tools.
+    assert_eq!(
+        all.body["result"]["tools"].as_array().unwrap().len(),
+        25 + 24
+    );
 
     // A write tool is unavailable without the writes header; bad arguments are refused.
     let closed = mcp(
@@ -1774,4 +1779,175 @@ async fn payment_terms_schedule_invoices_and_belong_to_parties() {
             .status,
         StatusCode::BAD_REQUEST
     );
+}
+
+/// The JSON-RPC body of an MCP request from this computer.
+async fn mcp_body(app: &App, headers: &[(&str, &str)], method: &str, params: Value) -> Value {
+    mcp(app, LOCAL, headers, method, params).await.body
+}
+
+#[tokio::test]
+async fn openapi_and_frappe_style_resources() {
+    let app = App::new();
+    let asha = set_up_admin(&app).await;
+    app.post(
+        "/api/v1/company/setup",
+        &asha.write(),
+        json!({"company_name": "Shree Traders", "country": "India", "bank_name": "HDFC Bank"}),
+    )
+    .await;
+    let doc = app.get("/api/v1/openapi.json", &asha.read()).await;
+    assert_eq!(doc.status, StatusCode::OK);
+    assert_eq!(doc.body["openapi"], "3.1.0");
+    assert!(doc.body["paths"]["/parties"]["post"].is_object());
+
+    app.post(
+        "/api/v1/parties",
+        &asha.write(),
+        json!({"name": "Asha Stores", "role": "customer"}),
+    )
+    .await;
+    let list = app
+        .get("/api/v1/resource/Books%20Party", &asha.read())
+        .await;
+    assert_eq!(list.status, StatusCode::OK, "{}", list.body);
+    assert_eq!(list.body["data"][0]["name"], "Asha Stores");
+    let one = app
+        .get("/api/v1/resource/party/asha%20stores", &asha.read())
+        .await;
+    assert_eq!(one.body["data"]["role"], "customer");
+    let taxes = app
+        .get("/api/v1/resource/tax?limit_page_length=2", &asha.read())
+        .await;
+    assert_eq!(taxes.body["data"].as_array().unwrap().len(), 2);
+    let unknown = app
+        .get("/api/v1/resource/Sales%20Invoice", &asha.read())
+        .await;
+    assert_eq!(unknown.status, StatusCode::NOT_FOUND);
+
+    // A Books User reads parties but not the chart of accounts.
+    app.post(
+        "/api/v1/users",
+        &asha.write(),
+        json!({"username": "ravi", "full_name": "Ravi", "password": "another long secret", "roles": ["books_user"]}),
+    )
+    .await;
+    let ravi = Browser::from(
+        &app.post(
+            "/api/v1/session",
+            &[],
+            json!({"username": "ravi", "password": "another long secret"}),
+        )
+        .await,
+    );
+    assert_eq!(
+        app.get("/api/v1/resource/party", &ravi.read()).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        app.get("/api/v1/resource/Books%20Account", &ravi.read())
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
+}
+
+#[tokio::test]
+async fn mcp_offers_the_master_tools_with_the_callers_rights() {
+    let app = App::new();
+    let asha = set_up_admin(&app).await;
+    app.post(
+        "/api/v1/company/setup",
+        &asha.write(),
+        json!({"company_name": "Shree Traders", "country": "India", "bank_name": "HDFC Bank"}),
+    )
+    .await;
+    let mut writes = asha.write();
+    writes.push(("x-opentally-mcp-writes", "1"));
+    let listed = mcp_body(&app, &writes, "tools/list", json!({})).await;
+    let names: Vec<&str> = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert!(names.contains(&"trial_balance"), "the catalogue stays");
+    assert!(names.contains(&"create_party") && names.contains(&"list_items"));
+
+    let created = mcp_body(
+        &app,
+        &writes,
+        "tools/call",
+        json!({"name": "create_party", "arguments": {"name": "Kiran Mills", "role": "supplier"}}),
+    )
+    .await;
+    assert_eq!(
+        created["result"]["structuredContent"]["name"], "Kiran Mills",
+        "{created}"
+    );
+    let parties = mcp_body(
+        &app,
+        &writes,
+        "tools/call",
+        json!({"name": "list_parties", "arguments": {"role": "supplier"}}),
+    )
+    .await;
+    assert_eq!(
+        parties["result"]["structuredContent"]["rows"][0]["name"],
+        "Kiran Mills"
+    );
+    let bad = mcp_body(
+        &app,
+        &writes,
+        "tools/call",
+        json!({"name": "create_party", "arguments": {"role": "supplier"}}),
+    )
+    .await;
+    assert_eq!(bad["result"]["isError"], true, "name is required");
+    let rate = mcp_body(
+        &app,
+        &writes,
+        "tools/call",
+        json!({"name": "set_exchange_rate", "arguments": {"from_currency": "USD", "to_currency": "INR", "date": "2026-04-01", "rate": "83.25"}}),
+    )
+    .await;
+    assert_eq!(
+        rate["result"]["structuredContent"]["rate"], "83.25",
+        "{rate}"
+    );
+
+    // Without writes, write tools are hidden; a viewer cannot create.
+    // A signed-in browser sends its CSRF token with every MCP request.
+    let read_only = mcp_body(&app, &asha.write(), "tools/list", json!({})).await;
+    assert!(
+        !read_only["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "create_party")
+    );
+    app.post(
+        "/api/v1/users",
+        &asha.write(),
+        json!({"username": "veena", "full_name": "Veena", "password": "another long secret", "roles": ["viewer"]}),
+    )
+    .await;
+    let veena = Browser::from(
+        &app.post(
+            "/api/v1/session",
+            &[],
+            json!({"username": "veena", "password": "another long secret"}),
+        )
+        .await,
+    );
+    let mut veena_writes = veena.write();
+    veena_writes.push(("x-opentally-mcp-writes", "1"));
+    let denied = mcp_body(
+        &app,
+        &veena_writes,
+        "tools/call",
+        json!({"name": "create_party", "arguments": {"name": "X", "role": "customer"}}),
+    )
+    .await;
+    assert_eq!(denied["result"]["isError"], true, "{denied}");
 }

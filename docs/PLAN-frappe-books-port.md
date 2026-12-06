@@ -43,7 +43,7 @@ Rules that follow from this:
 | Area | OpenTally today (`src/`) |
 | --- | --- |
 | Server | axum 0.8, single `Mutex<Store>`, no authentication (`main.rs`) |
-| Storage | DuckDB 1.4.4, `schema.sql` + ad-hoc migrations (`migrate_v1.sql`, `legacy.sql`) |
+| Storage | DuckDB 1.4.4 at the start of the port (DuckDB 2.0.1 since roadmap step 1.11), `schema.sql` + ad-hoc migrations (`migrate_v1.sql`, `legacy.sql`) |
 | Masters | `ledgers` (kind), `account_groups` tree, dated `ledger_openings` |
 | Vouchers | payment, receipt, journal, contra; ordered `posting_lines`, `cost_allocations`; every edit is a new `voucher_revisions` row |
 | Reports | Trial Balance, ledger statement, cost-centre totals (`reports.rs`) |

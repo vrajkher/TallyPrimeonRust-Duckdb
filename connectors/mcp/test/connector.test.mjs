@@ -170,7 +170,13 @@ test("installed stdio connector reads and writes a temporary Rust/DuckDB book", 
   const client = testClient();
   await client.connect(transport);
   t.after(() => client.close());
-  assert.equal((await client.listTools()).tools.length, tools.length);
+  // The Rust server also offers the master tools (parties, items, taxes, ...).
+  const listedNames = (await client.listTools()).tools.map((tool) => tool.name);
+  if (rust) {
+    for (const tool of tools) assert.ok(listedNames.includes(tool.name), tool.name);
+  } else {
+    assert.equal(listedNames.length, tools.length);
+  }
 
   const exercised = new Set();
   async function run(name, args) {

@@ -4,6 +4,7 @@ mod auth;
 mod cli;
 mod db;
 mod mcp;
+mod openapi;
 
 use std::{
     env, fs,
@@ -1172,6 +1173,9 @@ fn book_routes() -> Router<AppState> {
         .route("/company/countries", get(company_countries))
         .route("/company/defaults", get(company_defaults))
         .route("/company/setup", post(company_setup))
+        .route("/resource/{doctype}", get(openapi::list_resource))
+        .route("/resource/{doctype}/{name}", get(openapi::get_resource))
+        .route("/openapi.json", get(openapi::openapi))
         .route("/session/password", post(auth::change_password))
         .route("/users", get(auth::list_users).post(auth::add_user))
         .route("/users/{id}", post(auth::change_user))
@@ -1408,12 +1412,37 @@ async fn serve(path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     println!("Database: {}", path.display());
     axum::serve(
         listener,
-        router(AppState::new(db, secure_cookies))
+        router(AppState::new(db.clone(), secure_cookies))
             .into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(async {
-        let _ = tokio::signal::ctrl_c().await;
-    })
+    .with_graceful_shutdown(shutdown_signal())
     .await?;
+    // Write everything into the book file, so it opens cleanly next time without
+    // replaying a write-ahead log.
+    if let Err(error) = db.write(|store| store.checkpoint()).await {
+        eprintln!("The book could not be checkpointed on shutdown: {error:?}");
+    }
     Ok(())
+}
+
+/// Ctrl+C, or SIGTERM as sent by `kill`, systemd and `docker stop`.
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut signal) => {
+                signal.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        () = ctrl_c => {}
+        () = terminate => {}
+    }
 }

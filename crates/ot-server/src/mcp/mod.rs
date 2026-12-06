@@ -91,6 +91,8 @@ struct GuideSpec {
     text: String,
 }
 
+mod masters;
+
 fn catalog() -> &'static Catalog {
     static CATALOG: OnceLock<Catalog> = OnceLock::new();
     CATALOG.get_or_init(|| {
@@ -127,6 +129,52 @@ fn route(tool: &str) -> Option<(Method, &'static str)> {
         "undo_bank_match" => (M::POST, "/bank/matches/{id}/undo"),
         _ => return None,
     })
+}
+
+impl McpServer {
+    /// Runs a master tool after the same checks the catalogue tools get: its input
+    /// schema, then the rule of the REST route it mirrors.
+    async fn call_master(
+        &self,
+        tool: &masters::MasterTool,
+        request: CallToolRequestParams,
+        caller: &Caller,
+    ) -> Result<CallToolResponse, McpError> {
+        let args = Value::Object(request.arguments.unwrap_or_default());
+        let issues = schema::validate(&(tool.schema)(), &args);
+        if !issues.is_empty() {
+            let text: String = format!("Invalid tool arguments. {}", issues.join(" "))
+                .chars()
+                .take(1200)
+                .collect();
+            return error_result(text);
+        }
+        if !auth::route_allowed(&caller.identity, &tool.method, tool.path) {
+            return error_result("Your role does not allow this action.");
+        }
+        let Value::Object(args) = args else {
+            return error_result("Invalid tool arguments.");
+        };
+        match masters::run(&self.db, tool.name, args).await {
+            Ok(data) => {
+                if data.to_string().len() > MAX_RESULT_BYTES {
+                    return error_result(
+                        "The result is too large. Request fewer rows with offset and limit.",
+                    );
+                }
+                let result: CallToolResult = from_json(json!({
+                    "content": [{"type": "text", "text": data.to_string()}],
+                    "structuredContent": data
+                }))?;
+                Ok(result.into())
+            }
+            Err(ToolFailure::Denied) => error_result("Your role does not allow this action."),
+            Err(ToolFailure::Invalid(message)) => {
+                error_result(format!("Invalid tool arguments. {message}"))
+            }
+            Err(ToolFailure::Store(error)) => error_result(store_message(error)),
+        }
+    }
 }
 
 /// The MCP service. One is made per HTTP request; it holds only a handle to the book.
@@ -489,6 +537,12 @@ impl ServerHandler for McpServer {
             .iter()
             .filter(|tool| caller.writes || !tool.write)
             .map(|tool| tool_value(tool, &catalog.widget_uri))
+            .chain(
+                masters::tools()
+                    .iter()
+                    .filter(|tool| caller.writes || !tool.write)
+                    .map(masters::tool_value),
+            )
             .collect();
         from_json(json!({ "tools": tools }))
     }
@@ -499,6 +553,11 @@ impl ServerHandler for McpServer {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
         let caller = caller(&context)?;
+        if let Some(master) = masters::find(&request.name)
+            && (caller.writes || !master.write)
+        {
+            return self.call_master(master, request, &caller).await;
+        }
         let Some(tool) = catalog()
             .tools
             .iter()
@@ -783,6 +842,39 @@ mod tests {
             ));
         }
         assert!(WIDGET_HTML.contains("OpenTally Trial Balance"));
+    }
+
+    #[test]
+    fn master_tools_mirror_allowed_routes_and_do_not_delete() {
+        let tools = masters::tools();
+        assert!(tools.len() >= 20);
+        let mut names = std::collections::HashSet::new();
+        for tool in tools {
+            assert!(names.insert(tool.name), "duplicate {}", tool.name);
+            assert!(
+                catalog().tools.iter().all(|t| t.name != tool.name),
+                "{} clashes with the catalogue",
+                tool.name
+            );
+            assert_ne!(tool.method, Method::DELETE, "{}", tool.name);
+            assert_eq!(tool.write, tool.method == Method::POST, "{}", tool.name);
+            assert!(
+                auth::route_allowed(
+                    &Identity {
+                        user: None,
+                        grant: ot_core::auth::Grant::new(
+                            vec![ot_core::auth::Role::SystemManager],
+                            None
+                        )
+                    },
+                    &tool.method,
+                    tool.path
+                ),
+                "{} has no route rule",
+                tool.name
+            );
+            assert_eq!((tool.schema)()["type"], "object", "{}", tool.name);
+        }
     }
 
     #[test]

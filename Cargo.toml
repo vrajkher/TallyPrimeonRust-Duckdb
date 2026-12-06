@@ -27,7 +27,7 @@ publish = false
 axum = "0.8"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 csv = "1.4"
-duckdb = "=1.4.4"
+duckdb = "=1.20001.0"
 roxmltree = "0.21"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

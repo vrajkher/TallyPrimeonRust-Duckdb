@@ -9,7 +9,7 @@ OpenTally is a local accounting app built with Rust and DuckDB. It runs in your 
 - **Tally import** with a preview of Tally XML or OpenTally JSON, source voucher references, duplicate detection and revision handling.
 - **Bank reconciliation** with CSV statement import, grouped matching and a recorded reason when a match is undone.
 - **Book controls** with voucher revision history and period closing. Editing or cancelling a local voucher records the operator and reason.
-- **ChatGPT and Claude** integration with 25 MCP tools, including reports, import previews, voucher posting and bank reconciliation. Write tools are off by default.
+- **ChatGPT and Claude** integration with 49 MCP tools, including reports, import previews, voucher posting, bank reconciliation and the masters (parties, items, taxes, payment terms and more). Write tools are off by default.
 
 ## Install and run
 
@@ -88,6 +88,8 @@ Then start OpenTally from the repository root as usual. Set `OPENTALLY_UI_DIR` t
 For Docker, set `OPENTALLY_BIND_ADDR=0.0.0.0` inside the container so Kiri can reach OpenTally on the container network. Create the first user before you do this: until a book has users, OpenTally answers only requests from the same computer.
 
 When a book needs a schema upgrade, OpenTally first copies it to `<book>.bak-v<version>` next to the original, then upgrades it. A book upgraded by a newer OpenTally is refused rather than changed.
+
+This release stores books with DuckDB 2.0 (earlier releases used DuckDB 1.4). The first time it opens an older book it keeps the copy as `<book>.bak-v12`; that copy is what an older OpenTally can still open, as an upgraded book cannot be read by DuckDB 1.4. OpenTally now also writes everything into the book file when it stops, on Ctrl+C or a `kill`, `systemctl stop` or `docker stop`, so the book opens without replaying a write-ahead log.
 
 The previous `VOUCHER_DB` and `VOUCHER_PORT` settings are accepted. The default path also matches Voucher Desk. When OpenTally first opens an existing file, it migrates vouchers to ordered posting lines while preserving their IDs and numbers. Use OpenTally to post new entries after migrating a book.
 
@@ -203,7 +205,9 @@ printf '%s\n' "$PASSWORD" | opentally user add asha --name "Asha Patel" --role s
 
 ## ChatGPT and Claude
 
-OpenTally has a built-in MCP server at `/mcp` (Streamable HTTP), with the same 25 tools, prompts, guides and Trial Balance view as the Node connector. Tools run inside OpenTally with the caller's own rights: send an API token as `Authorization: Bearer ot_...` once the book has users. Write tools appear only when the client sends `x-opentally-mcp-writes: 1`. Requests must use a loopback host name, or one listed in `OPENTALLY_MCP_ALLOWED_HOSTS`.
+OpenTally has a built-in MCP server at `/mcp` (Streamable HTTP), with the same 25 tools, prompts, guides and Trial Balance view as the Node connector, plus 24 tools for the masters: list and read the chart of accounts, parties, items, item groups, units, taxes, payment terms (with a due-date schedule), cost centres, number series, payment methods, exchange rates, fiscal years and periods; and add or change parties, items, taxes, payment terms, cost centres and exchange rates. No master tool deletes. Tools run inside OpenTally with the caller's own rights: send an API token as `Authorization: Bearer ot_...` once the book has users. Write tools appear only when the client sends `x-opentally-mcp-writes: 1`. Requests must use a loopback host name, or one listed in `OPENTALLY_MCP_ALLOWED_HOSTS`.
+
+The API is described at `/api/v1/openapi.json` (OpenAPI 3.1). Masters can also be read Frappe-style: `GET /api/v1/resource/Books Party` (or `party`, `item`, `tax`, `payment-method`, `number-series`, `account`, …) returns `{"data": [...]}` with `limit_start` and `limit_page_length` paging, and `/api/v1/resource/{doctype}/{name}` returns one record. Each needs the read right of that DocType.
 
 For clients that start a local command, such as Claude Desktop and Claude Code, `opentally mcp` relays standard input and output to a running OpenTally. It reads `OPENTALLY_PORT`, `OPENTALLY_API_TOKEN` and `OPENTALLY_MCP_WRITES`, like the Node connector:
 

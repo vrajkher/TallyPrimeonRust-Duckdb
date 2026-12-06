@@ -307,6 +307,9 @@ fn rule(method: &Method, path: &str) -> Option<Rule> {
             Rule::Any(&[(JOURNAL, Perm::Submit)])
         }
         (_, "/session/password" | "/tokens" | "/tokens/{id}") => Rule::Signed,
+        // The handler checks the read right of the DocType the path names.
+        (true, "/resource/{doctype}" | "/resource/{doctype}/{name}") => Rule::Handler,
+        (true, "/openapi.json") => Rule::Signed,
         // Each MCP tool is checked against its own route by the MCP server.
         (_, p) if p == "/mcp" || p.starts_with("/mcp/") => Rule::Signed,
         (_, "/users" | "/users/{id}") => Rule::Admin,

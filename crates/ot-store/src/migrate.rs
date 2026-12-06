@@ -100,6 +100,13 @@ pub const MIGRATIONS: &[Migration] = &[
             "../migrations/duckdb/0012_payment_terms/1_payment_terms.sql"
         )],
     },
+    Migration {
+        version: 13,
+        name: "engine",
+        parts: &[include_str!(
+            "../migrations/duckdb/0013_engine/1_engine.sql"
+        )],
+    },
 ];
 
 /// Migrations from this version on must use SQL that PostgreSQL also accepts, so a
@@ -352,7 +359,7 @@ mod tests {
         let all: Vec<i32> = MIGRATIONS.iter().map(|m| m.version).collect();
         assert_eq!(
             all,
-            (1..=12).collect::<Vec<_>>(),
+            (1..=13).collect::<Vec<_>>(),
             "versions count up from 1"
         );
         assert_eq!(migrate(&mut connection).unwrap(), all);

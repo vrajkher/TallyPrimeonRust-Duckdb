@@ -4,7 +4,7 @@
 
 use std::str::FromStr;
 
-use duckdb::{OptionalExt, params};
+use duckdb::{Connection, OptionalExt, params};
 use ot_core::money::{Currency, Decimal};
 use serde::{Deserialize, Serialize};
 
@@ -88,6 +88,47 @@ fn show(text: String) -> String {
         .unwrap_or(text)
 }
 
+/// The rate to use on a date: the latest entered on or before it for the pair,
+/// else the inverse of the opposite pair's. `None` when neither has one.
+pub(crate) fn rate_on(
+    connection: &Connection,
+    query: &RateQuery,
+) -> Result<Option<RateFound>, StoreError> {
+    let (from, to) = pair(&query.from, &query.to)?;
+    let date = validated_date(query.date.trim())?;
+    let latest = |from: &str, to: &str| -> Result<Option<(String, String)>, StoreError> {
+        Ok(connection
+            .query_row(
+                "SELECT CAST(rate AS VARCHAR), CAST(rate_date AS VARCHAR) FROM exchange_rates
+                 WHERE from_currency = ? AND to_currency = ? AND rate_date <= CAST(? AS DATE)
+                 ORDER BY rate_date DESC LIMIT 1",
+                params![from, to, date],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
+    };
+    let direct = latest(&from, &to)?;
+    let opposite = latest(&to, &from)?;
+    // Prefer the newer entry; on the same day, the pair as asked.
+    let found = match (direct, opposite) {
+        (Some(d), Some(o)) if o.1 > d.1 => Some((o, true)),
+        (Some(d), _) => Some((d, false)),
+        (None, Some(o)) => Some((o, true)),
+        (None, None) => None,
+    };
+    Ok(found.map(|((rate, date), inverted)| {
+        let mut value = Decimal::from_str(&rate).unwrap_or(Decimal::ONE);
+        if inverted {
+            value = (Decimal::ONE / value).round_dp(9);
+        }
+        RateFound {
+            rate: value.normalize().to_string(),
+            date,
+            inverted,
+        }
+    }))
+}
+
 impl Store {
     pub fn exchange_rates(&self, filter: &RateFilter) -> Result<Vec<ExchangeRate>, StoreError> {
         let from = filter
@@ -169,40 +210,7 @@ impl Store {
     /// The rate to use on a date: the latest entered on or before it for the pair,
     /// else the inverse of the opposite pair's. `None` when neither has one.
     pub fn exchange_rate_on(&self, query: &RateQuery) -> Result<Option<RateFound>, StoreError> {
-        let (from, to) = pair(&query.from, &query.to)?;
-        let date = validated_date(query.date.trim())?;
-        let latest = |from: &str, to: &str| -> Result<Option<(String, String)>, StoreError> {
-            Ok(self
-                .connection
-                .query_row(
-                    "SELECT CAST(rate AS VARCHAR), CAST(rate_date AS VARCHAR) FROM exchange_rates
-                     WHERE from_currency = ? AND to_currency = ? AND rate_date <= CAST(? AS DATE)
-                     ORDER BY rate_date DESC LIMIT 1",
-                    params![from, to, date],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .optional()?)
-        };
-        let direct = latest(&from, &to)?;
-        let opposite = latest(&to, &from)?;
-        // Prefer the newer entry; on the same day, the pair as asked.
-        let found = match (direct, opposite) {
-            (Some(d), Some(o)) if o.1 > d.1 => Some((o, true)),
-            (Some(d), _) => Some((d, false)),
-            (None, Some(o)) => Some((o, true)),
-            (None, None) => None,
-        };
-        Ok(found.map(|((rate, date), inverted)| {
-            let mut value = Decimal::from_str(&rate).unwrap_or(Decimal::ONE);
-            if inverted {
-                value = (Decimal::ONE / value).round_dp(9);
-            }
-            RateFound {
-                rate: value.normalize().to_string(),
-                date,
-                inverted,
-            }
-        }))
+        rate_on(&self.connection, query)
     }
 }
 

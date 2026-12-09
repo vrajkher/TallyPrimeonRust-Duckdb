@@ -1054,8 +1054,159 @@ async fn company_setup(
 }
 
 /// The book's API routes, served at both `/api` and `/api/v1`.
+use ot_store::invoices::{Invoice, InvoiceAction, InvoiceFilter, InvoiceInput, InvoiceKind};
+
+async fn list_invoices(
+    kind: InvoiceKind,
+    db: Database,
+    filter: InvoiceFilter,
+) -> ApiResult<Json<Vec<Invoice>>> {
+    db.read(move |store| store.invoices(kind, &filter))
+        .await
+        .map(Json)
+        .map_err(ApiError)
+}
+
+async fn get_invoice(kind: InvoiceKind, db: Database, id: i64) -> ApiResult<Json<Invoice>> {
+    db.read(move |store| store.invoice(kind, id))
+        .await
+        .map(Json)
+        .map_err(ApiError)
+}
+
+async fn preview_invoice(
+    kind: InvoiceKind,
+    db: Database,
+    input: InvoiceInput,
+) -> ApiResult<Json<Invoice>> {
+    db.read(move |store| store.preview_invoice(kind, &input))
+        .await
+        .map(Json)
+        .map_err(ApiError)
+}
+
+async fn add_invoice(
+    kind: InvoiceKind,
+    db: Database,
+    input: InvoiceInput,
+) -> ApiResult<(StatusCode, Json<Invoice>)> {
+    db.write(move |store| store.add_invoice(kind, input))
+        .await
+        .map(|invoice| (StatusCode::CREATED, Json(invoice)))
+        .map_err(ApiError)
+}
+
+async fn update_invoice(
+    kind: InvoiceKind,
+    db: Database,
+    id: i64,
+    input: InvoiceInput,
+) -> ApiResult<Json<Invoice>> {
+    db.write(move |store| store.update_invoice(kind, id, input))
+        .await
+        .map(Json)
+        .map_err(ApiError)
+}
+
+async fn delete_invoice(kind: InvoiceKind, db: Database, id: i64) -> ApiResult<StatusCode> {
+    db.write(move |store| store.delete_invoice(kind, id))
+        .await
+        .map(|()| StatusCode::NO_CONTENT)
+        .map_err(ApiError)
+}
+
+async fn submit_invoice(
+    kind: InvoiceKind,
+    db: Database,
+    identity: Identity,
+    id: i64,
+    action: InvoiceAction,
+) -> ApiResult<Json<Invoice>> {
+    let actor = identity.actor();
+    db.write(move |store| store.submit_invoice(kind, id, &action, &actor))
+        .await
+        .map(Json)
+        .map_err(ApiError)
+}
+
+async fn cancel_invoice(
+    kind: InvoiceKind,
+    db: Database,
+    identity: Identity,
+    id: i64,
+    action: InvoiceAction,
+) -> ApiResult<Json<Invoice>> {
+    let actor = identity.actor();
+    db.write(move |store| store.cancel_invoice(kind, id, &action, &actor))
+        .await
+        .map(Json)
+        .map_err(ApiError)
+}
+
+/// The routes of one kind of invoice, under `/sales-invoices` or `/purchase-invoices`.
+fn invoice_routes(router: Router<AppState>, prefix: &str, kind: InvoiceKind) -> Router<AppState> {
+    router
+        .route(
+            prefix,
+            get(
+                move |State(db): State<Database>, Query(f): Query<InvoiceFilter>| {
+                    list_invoices(kind, db, f)
+                },
+            )
+            .post(
+                move |State(db): State<Database>, Json(input): Json<InvoiceInput>| {
+                    add_invoice(kind, db, input)
+                },
+            ),
+        )
+        .route(
+            &format!("{prefix}/preview"),
+            post(
+                move |State(db): State<Database>, Json(input): Json<InvoiceInput>| {
+                    preview_invoice(kind, db, input)
+                },
+            ),
+        )
+        .route(
+            &format!("{prefix}/{{id}}"),
+            get(move |State(db): State<Database>, Path(id): Path<i64>| get_invoice(kind, db, id))
+                .post(
+                    move |State(db): State<Database>,
+                          Path(id): Path<i64>,
+                          Json(input): Json<InvoiceInput>| {
+                        update_invoice(kind, db, id, input)
+                    },
+                )
+                .delete(move |State(db): State<Database>, Path(id): Path<i64>| {
+                    delete_invoice(kind, db, id)
+                }),
+        )
+        .route(
+            &format!("{prefix}/{{id}}/submit"),
+            post(
+                move |State(db): State<Database>,
+                      Extension(identity): Extension<Identity>,
+                      Path(id): Path<i64>,
+                      Json(action): Json<InvoiceAction>| {
+                    submit_invoice(kind, db, identity, id, action)
+                },
+            ),
+        )
+        .route(
+            &format!("{prefix}/{{id}}/cancel"),
+            post(
+                move |State(db): State<Database>,
+                      Extension(identity): Extension<Identity>,
+                      Path(id): Path<i64>,
+                      Json(action): Json<InvoiceAction>| {
+                    cancel_invoice(kind, db, identity, id, action)
+                },
+            ),
+        )
+}
+
 fn book_routes() -> Router<AppState> {
-    Router::new()
+    let router = Router::new()
         .route("/ledgers", get(list_ledgers).post(add_ledger))
         .route("/vouchers", get(list_vouchers).post(add_voucher))
         .route("/vouchers/{id}", get(get_voucher))
@@ -1180,7 +1331,9 @@ fn book_routes() -> Router<AppState> {
         .route("/users", get(auth::list_users).post(auth::add_user))
         .route("/users/{id}", post(auth::change_user))
         .route("/tokens", get(auth::list_tokens).post(auth::add_token))
-        .route("/tokens/{id}", delete(auth::revoke_token))
+        .route("/tokens/{id}", delete(auth::revoke_token));
+    let router = invoice_routes(router, "/sales-invoices", InvoiceKind::Sales);
+    invoice_routes(router, "/purchase-invoices", InvoiceKind::Purchase)
 }
 
 /// Where the built Leptos interface is served from. `trunk build` in `crates/ot-web`

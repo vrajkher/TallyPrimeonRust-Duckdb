@@ -370,6 +370,97 @@ pub const OPERATIONS: &[Operation] = &[
         "Frappe-style read of one record",
     ),
     op("get", "/openapi.json", "Resources", "This description"),
+    op("get", "/sales-invoices", "Sales", "List sales invoices"),
+    op(
+        "post",
+        "/sales-invoices",
+        "Sales",
+        "Save a draft sales invoice",
+    ),
+    op(
+        "post",
+        "/sales-invoices/preview",
+        "Sales",
+        "Preview a sales invoice without saving it",
+    ),
+    op(
+        "get",
+        "/sales-invoices/{id}",
+        "Sales",
+        "Get a sales invoice",
+    ),
+    op(
+        "post",
+        "/sales-invoices/{id}",
+        "Sales",
+        "Change a draft sales invoice",
+    ),
+    op(
+        "delete",
+        "/sales-invoices/{id}",
+        "Sales",
+        "Delete a draft sales invoice",
+    ),
+    op(
+        "post",
+        "/sales-invoices/{id}/submit",
+        "Sales",
+        "Submit a sales invoice and post it",
+    ),
+    op(
+        "post",
+        "/sales-invoices/{id}/cancel",
+        "Sales",
+        "Cancel a submitted sales invoice",
+    ),
+    op(
+        "get",
+        "/purchase-invoices",
+        "Purchases",
+        "List purchase invoices",
+    ),
+    op(
+        "post",
+        "/purchase-invoices",
+        "Purchases",
+        "Save a draft purchase invoice",
+    ),
+    op(
+        "post",
+        "/purchase-invoices/preview",
+        "Purchases",
+        "Preview a purchase invoice without saving it",
+    ),
+    op(
+        "get",
+        "/purchase-invoices/{id}",
+        "Purchases",
+        "Get a purchase invoice",
+    ),
+    op(
+        "post",
+        "/purchase-invoices/{id}",
+        "Purchases",
+        "Change a draft purchase invoice",
+    ),
+    op(
+        "delete",
+        "/purchase-invoices/{id}",
+        "Purchases",
+        "Delete a draft purchase invoice",
+    ),
+    op(
+        "post",
+        "/purchase-invoices/{id}/submit",
+        "Purchases",
+        "Submit a purchase invoice and post it",
+    ),
+    op(
+        "post",
+        "/purchase-invoices/{id}/cancel",
+        "Purchases",
+        "Cancel a submitted purchase invoice",
+    ),
 ];
 
 /// The OpenAPI 3.1 document for `/api/v1`.
@@ -610,6 +701,21 @@ mod tests {
                 if starts || handlers.contains(&dotted) {
                     routes.push((method.to_owned(), path.clone()));
                 }
+            }
+        }
+        // invoice_routes adds the same routes under each invoice prefix.
+        for prefix in ["/sales-invoices", "/purchase-invoices"] {
+            for (method, suffix) in [
+                ("get", ""),
+                ("post", ""),
+                ("post", "/preview"),
+                ("get", "/{id}"),
+                ("post", "/{id}"),
+                ("delete", "/{id}"),
+                ("post", "/{id}/submit"),
+                ("post", "/{id}/cancel"),
+            ] {
+                routes.push((method.to_owned(), format!("{prefix}{suffix}")));
             }
         }
         routes

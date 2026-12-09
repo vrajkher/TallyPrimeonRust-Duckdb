@@ -1951,3 +1951,142 @@ async fn mcp_offers_the_master_tools_with_the_callers_rights() {
     .await;
     assert_eq!(denied["result"]["isError"], true, "{denied}");
 }
+
+#[tokio::test]
+async fn invoices_post_on_submit_with_frappe_rights() {
+    let app = App::new();
+    let asha = set_up_admin(&app).await;
+    app.post(
+        "/api/v1/company/setup",
+        &asha.write(),
+        json!({"company_name": "Shree Traders", "country": "India", "bank_name": "HDFC Bank"}),
+    )
+    .await;
+    let customer = app
+        .post(
+            "/api/v1/parties",
+            &asha.write(),
+            json!({"name": "Asha Stores", "role": "customer"}),
+        )
+        .await;
+    let customer = customer.body["id"].as_i64().unwrap();
+    let rice = app
+        .post(
+            "/api/v1/items",
+            &asha.write(),
+            json!({"name": "Basmati Rice", "rate": "125.50"}),
+        )
+        .await;
+    let rice = rice.body["id"].as_i64().unwrap();
+    let body = json!({
+        "party_id": customer, "date": "2026-05-10",
+        "items": [{"item_id": rice, "quantity": "2", "discount_percent": "10"}]
+    });
+
+    let preview = app
+        .post(
+            "/api/v1/sales-invoices/preview",
+            &asha.write(),
+            body.clone(),
+        )
+        .await;
+    assert_eq!(preview.status, StatusCode::OK, "{}", preview.body);
+    assert_eq!(preview.body["name"], Value::Null);
+    assert_eq!(preview.body["grand_total"], "225.90");
+    let listed = app.get("/api/v1/sales-invoices", &asha.read()).await;
+    assert_eq!(listed.body, json!([]), "a preview saves nothing");
+
+    let created = app
+        .post("/api/v1/sales-invoices", &asha.write(), body.clone())
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    assert_eq!(created.body["name"], "SINV-1001");
+    assert_eq!(created.body["status"], "Saved");
+    let id = created.body["id"].as_i64().unwrap();
+
+    for (username, role) in [("chetan", "books_cashier"), ("veena", "viewer")] {
+        app.post(
+            "/api/v1/users",
+            &asha.write(),
+            json!({"username": username, "full_name": username, "password": "another long secret", "roles": [role]}),
+        )
+        .await;
+    }
+    let sign_in = |username: &'static str| {
+        let app = &app;
+        async move {
+            Browser::from(
+                &app.post(
+                    "/api/v1/session",
+                    &[],
+                    json!({"username": username, "password": "another long secret"}),
+                )
+                .await,
+            )
+        }
+    };
+    let chetan = sign_in("chetan").await;
+    let veena = sign_in("veena").await;
+
+    // A viewer reads invoices but cannot submit them.
+    let seen = app
+        .get(&format!("/api/v1/sales-invoices/{id}"), &veena.read())
+        .await;
+    assert_eq!(seen.status, StatusCode::OK);
+    let submit = format!("/api/v1/sales-invoices/{id}/submit");
+    let denied = app
+        .post(&submit, &veena.write(), json!({"revision": 1}))
+        .await;
+    assert_eq!(denied.status, StatusCode::FORBIDDEN);
+    // A cashier submits sales invoices, but cannot cancel them or see purchases.
+    let submitted = app
+        .post(&submit, &chetan.write(), json!({"revision": 1}))
+        .await;
+    assert_eq!(submitted.status, StatusCode::OK, "{}", submitted.body);
+    assert_eq!(submitted.body["status"], "Unpaid");
+    let voucher = submitted.body["voucher_id"].as_i64().unwrap();
+    let cancel = format!("/api/v1/sales-invoices/{id}/cancel");
+    let denied = app
+        .post(
+            &cancel,
+            &chetan.write(),
+            json!({"revision": 2, "reason": "Wrong customer"}),
+        )
+        .await;
+    assert_eq!(denied.status, StatusCode::FORBIDDEN);
+    let purchases = app.get("/api/v1/purchase-invoices", &chetan.read()).await;
+    assert_eq!(purchases.status, StatusCode::FORBIDDEN);
+
+    // The posted voucher is the invoice's, and changes only through it.
+    let entry = app
+        .get(&format!("/api/v1/vouchers/{voucher}"), &asha.read())
+        .await;
+    assert_eq!(entry.body["code"], "SINV-1001");
+    assert_eq!(entry.body["type_name"], "Sales Invoice");
+    let edit = app
+        .post(
+            &format!("/api/v1/vouchers/{voucher}/changes"),
+            &asha.write(),
+            json!({"expected_revision": 1, "actor": "x", "reason": "Fix"}),
+        )
+        .await;
+    assert_eq!(edit.status, StatusCode::CONFLICT, "{}", edit.body);
+
+    let cancelled = app
+        .post(
+            &cancel,
+            &asha.write(),
+            json!({"revision": 2, "reason": "Wrong customer"}),
+        )
+        .await;
+    assert_eq!(cancelled.status, StatusCode::OK, "{}", cancelled.body);
+    assert_eq!(cancelled.body["status"], "Cancelled");
+    let deleted = app
+        .delete(&format!("/api/v1/sales-invoices/{id}"), &asha.write())
+        .await;
+    assert_eq!(
+        deleted.status,
+        StatusCode::CONFLICT,
+        "only drafts are deleted"
+    );
+}

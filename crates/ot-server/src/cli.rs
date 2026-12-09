@@ -102,6 +102,9 @@ pub enum Command {
     /// Payment terms: when invoices fall due.
     #[command(subcommand)]
     Terms(TermsCommand),
+    /// Sales and purchase invoices: draft, preview, submit, cancel.
+    #[command(subcommand)]
+    Invoice(InvoiceCommand),
     /// Payment methods: cash, bank and transfers.
     #[command(subcommand, name = "payment-method")]
     PaymentMethod(PaymentMethodCommand),
@@ -174,6 +177,47 @@ pub enum DimensionCommand {
     Add { name: String },
     /// Add a value to a dimension, e.g. `dimension add-value Branch Surat`.
     AddValue { dimension: String, value: String },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum InvoiceCommand {
+    /// List invoices, newest first.
+    List {
+        /// Purchase invoices instead of sales invoices.
+        #[arg(long)]
+        purchase: bool,
+    },
+    /// Show one invoice by its name, e.g. SINV-1001.
+    Show {
+        name: String,
+        #[arg(long)]
+        purchase: bool,
+    },
+    /// Work out an invoice from JSON on standard input, without saving it.
+    Preview {
+        #[arg(long)]
+        purchase: bool,
+    },
+    /// Save a draft invoice from JSON on standard input, e.g.
+    /// {"party_id": 1, "date": "2026-05-10", "items": [{"item_id": 2, "quantity": "3"}]}.
+    Draft {
+        #[arg(long)]
+        purchase: bool,
+    },
+    /// Submit a draft invoice and post it to the ledger.
+    Submit {
+        name: String,
+        #[arg(long)]
+        purchase: bool,
+    },
+    /// Cancel a submitted invoice and its ledger entries.
+    Cancel {
+        name: String,
+        #[arg(long)]
+        reason: String,
+        #[arg(long)]
+        purchase: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -832,6 +876,7 @@ pub fn run(cli: &Cli, command: &Command, input: &mut dyn BufRead) -> Result<Outp
                 &saved,
             ))
         }
+        Command::Invoice(command) => invoice_command(&path, command, input),
         Command::Terms(TermsCommand::List) => {
             let rows = open_existing(&path)?.payment_terms()?;
             let text = rows
@@ -1253,6 +1298,180 @@ pub fn run(cli: &Cli, command: &Command, input: &mut dyn BufRead) -> Result<Outp
                         .unwrap_or_default()
                 ),
                 json!({"book": path, "from": from, "previous": kept, "schema_version": restored}),
+            ))
+        }
+    }
+}
+
+fn invoice_kind(purchase: bool) -> ot_store::invoices::InvoiceKind {
+    if purchase {
+        ot_store::invoices::InvoiceKind::Purchase
+    } else {
+        ot_store::invoices::InvoiceKind::Sales
+    }
+}
+
+fn invoice_line(invoice: &ot_store::invoices::Invoice) -> String {
+    format!(
+        "{:<12} {}  {:<24} {:>14} {}  {}",
+        invoice.name.as_deref().unwrap_or("(preview)"),
+        invoice.date,
+        invoice.party_name,
+        invoice.grand_total,
+        invoice.currency,
+        invoice.status
+    )
+}
+
+fn invoice_detail(invoice: &ot_store::invoices::Invoice) -> String {
+    let mut lines = vec![invoice_line(invoice)];
+    for row in &invoice.items {
+        lines.push(format!(
+            "  {:<24} {:>8} {:<6} x {:>12} = {:>14}",
+            row.item_name, row.quantity, row.unit, row.rate, row.amount
+        ));
+    }
+    let discount: ot_core::money::Decimal = invoice.total_discount.parse().unwrap_or_default();
+    if !discount.is_zero() {
+        lines.push(format!(
+            "  {:<55} -{:>13}",
+            "Discount", invoice.total_discount
+        ));
+    }
+    for tax in &invoice.taxes {
+        let label = match &tax.rate {
+            Some(rate) => format!("{} {rate}%", tax.ledger_name),
+            None => tax.ledger_name.clone(),
+        };
+        lines.push(format!("  {label:<55} {:>14}", tax.amount));
+    }
+    lines.push(format!(
+        "  {:<55} {:>14}",
+        "Grand total", invoice.grand_total
+    ));
+    lines.join("\n")
+}
+
+fn read_invoice_input(
+    input: &mut dyn BufRead,
+) -> Result<ot_store::invoices::InvoiceInput, CliError> {
+    let mut text = String::new();
+    input.read_to_string(&mut text)?;
+    serde_json::from_str(&text).map_err(|e| {
+        CliError::new(
+            ExitCode::Invalid,
+            format!("Give the invoice as JSON on standard input: {e}"),
+        )
+    })
+}
+
+fn find_invoice(
+    store: &Store,
+    kind: ot_store::invoices::InvoiceKind,
+    name: &str,
+) -> Result<ot_store::invoices::Invoice, CliError> {
+    let filter = ot_store::invoices::InvoiceFilter {
+        q: Some(name.trim().to_owned()),
+        ..Default::default()
+    };
+    store
+        .invoices(kind, &filter)?
+        .into_iter()
+        .find(|i| {
+            i.name
+                .as_deref()
+                .is_some_and(|n| n.eq_ignore_ascii_case(name.trim()))
+        })
+        .ok_or_else(|| {
+            CliError::new(
+                ExitCode::Missing,
+                format!("No {} named {name}.", kind.label().to_lowercase()),
+            )
+        })
+}
+
+fn invoice_command(
+    path: &Path,
+    command: &InvoiceCommand,
+    input: &mut dyn BufRead,
+) -> Result<Output, CliError> {
+    const ACTOR: &str = "Command line";
+    match command {
+        InvoiceCommand::List { purchase } => {
+            let rows =
+                open_existing(path)?.invoices(invoice_kind(*purchase), &Default::default())?;
+            let text = rows.iter().map(invoice_line).collect::<Vec<_>>().join("\n");
+            Ok(Output::new(text, &rows))
+        }
+        InvoiceCommand::Show { name, purchase } => {
+            let store = open_existing(path)?;
+            let found = find_invoice(&store, invoice_kind(*purchase), name)?;
+            let invoice = store.invoice(found.kind, found.id.unwrap_or_default())?;
+            Ok(Output::new(invoice_detail(&invoice), &invoice))
+        }
+        InvoiceCommand::Preview { purchase } => {
+            let invoice_input = read_invoice_input(input)?;
+            let invoice =
+                open_existing(path)?.preview_invoice(invoice_kind(*purchase), &invoice_input)?;
+            Ok(Output::new(invoice_detail(&invoice), &invoice))
+        }
+        InvoiceCommand::Draft { purchase } => {
+            let invoice_input = read_invoice_input(input)?;
+            let invoice =
+                open_existing(path)?.add_invoice(invoice_kind(*purchase), invoice_input)?;
+            Ok(Output::new(
+                format!(
+                    "Saved draft {}.",
+                    invoice.name.as_deref().unwrap_or_default()
+                ),
+                &invoice,
+            ))
+        }
+        InvoiceCommand::Submit { name, purchase } => {
+            let mut store = open_existing(path)?;
+            let found = find_invoice(&store, invoice_kind(*purchase), name)?;
+            let invoice = store.submit_invoice(
+                found.kind,
+                found.id.unwrap_or_default(),
+                &ot_store::invoices::InvoiceAction {
+                    revision: found.revision,
+                    reason: None,
+                },
+                ACTOR,
+            )?;
+            Ok(Output::new(
+                format!(
+                    "Submitted {}: {} {} is now {}.",
+                    invoice.name.as_deref().unwrap_or_default(),
+                    invoice.currency,
+                    invoice.grand_total,
+                    invoice.status
+                ),
+                &invoice,
+            ))
+        }
+        InvoiceCommand::Cancel {
+            name,
+            reason,
+            purchase,
+        } => {
+            let mut store = open_existing(path)?;
+            let found = find_invoice(&store, invoice_kind(*purchase), name)?;
+            let invoice = store.cancel_invoice(
+                found.kind,
+                found.id.unwrap_or_default(),
+                &ot_store::invoices::InvoiceAction {
+                    revision: found.revision,
+                    reason: Some(reason.clone()),
+                },
+                ACTOR,
+            )?;
+            Ok(Output::new(
+                format!(
+                    "Cancelled {} and its ledger entries.",
+                    invoice.name.as_deref().unwrap_or_default()
+                ),
+                &invoice,
             ))
         }
     }
@@ -1768,6 +1987,77 @@ mod tests {
         exec(&dir, &["party", "delete", &id.to_string()], "").unwrap();
         let gone = exec(&dir, &["party", "delete", &id.to_string()], "");
         assert_eq!(gone.unwrap_err().code, ExitCode::Missing);
+    }
+
+    #[test]
+    fn invoices_from_the_command_line() {
+        let dir = temp("invoices");
+        exec(&dir, &["migrate"], "").unwrap();
+        let book = dir.join("book.duckdb");
+        let (party, item) = {
+            let mut store = Store::open(&book).unwrap();
+            let setup: ot_store::chart::CompanySetup = serde_json::from_value(json!({
+                "company_name": "Shree Traders", "country": "India", "bank_name": "HDFC Bank"
+            }))
+            .unwrap();
+            store
+                .setup_company(setup, ot_core::setup::today_utc())
+                .unwrap();
+            let party = store
+                .add_party(
+                    serde_json::from_value(json!({"name": "Asha Stores", "role": "customer"}))
+                        .unwrap(),
+                )
+                .unwrap();
+            let item = store
+                .add_item(
+                    serde_json::from_value(json!({"name": "Basmati Rice", "rate": "125.50"}))
+                        .unwrap(),
+                )
+                .unwrap();
+            (party.id, item.id)
+        };
+        let body = json!({
+            "party_id": party, "date": ot_core::setup::today_utc().to_string(),
+            "items": [{"item_id": item, "quantity": "2"}]
+        })
+        .to_string();
+        let preview = exec(&dir, &["invoice", "preview"], &body).unwrap();
+        assert!(preview.text.contains("Grand total"), "{}", preview.text);
+        assert!(preview.text.contains("251.00"), "{}", preview.text);
+        let draft = exec(&dir, &["invoice", "draft"], &body).unwrap();
+        assert_eq!(draft.text, "Saved draft SINV-1001.");
+        let bad = exec(&dir, &["invoice", "draft"], "not json");
+        assert_eq!(bad.unwrap_err().code, ExitCode::Invalid);
+        let submitted = exec(&dir, &["invoice", "submit", "sinv-1001"], "").unwrap();
+        assert_eq!(
+            submitted.text,
+            "Submitted SINV-1001: INR 251.00 is now Unpaid."
+        );
+        let again = exec(&dir, &["invoice", "submit", "SINV-1001"], "");
+        assert_eq!(again.unwrap_err().code, ExitCode::Conflict);
+        let missing = exec(&dir, &["invoice", "show", "SINV-9999"], "");
+        assert_eq!(missing.unwrap_err().code, ExitCode::Missing);
+        let cancelled = exec(
+            &dir,
+            &[
+                "invoice",
+                "cancel",
+                "SINV-1001",
+                "--reason",
+                "Wrong customer",
+            ],
+            "",
+        )
+        .unwrap();
+        assert_eq!(
+            cancelled.text,
+            "Cancelled SINV-1001 and its ledger entries."
+        );
+        let list = exec(&dir, &["invoice", "list"], "").unwrap();
+        assert!(list.text.contains("Cancelled"), "{}", list.text);
+        let purchases = exec(&dir, &["invoice", "list", "--purchase"], "").unwrap();
+        assert_eq!(purchases.text, "");
     }
 
     #[test]

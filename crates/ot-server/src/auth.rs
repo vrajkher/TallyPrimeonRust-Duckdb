@@ -274,6 +274,36 @@ const ITEM_GROUP: &str = "Books Item Group";
 const UNIT: &str = "Books Uom";
 const TAX: &str = "Books Tax";
 const PAYMENT_METHOD: &str = "Books Payment Method";
+const SALES_INVOICE: &str = "Books Sales Invoice";
+const PURCHASE_INVOICE: &str = "Books Purchase Invoice";
+
+/// The rule for an invoice route, by the DocType of its kind.
+fn invoice_rule(doctype: &'static str, read: bool, method: &Method, rest: &str) -> Rule {
+    let perm = match (read, rest) {
+        (true, _) => Perm::Read,
+        // A preview saves nothing; it needs the right to create one.
+        (false, "" | "/preview") => Perm::Create,
+        (false, "/{id}/submit") => Perm::Submit,
+        (false, "/{id}/cancel") => Perm::Cancel,
+        (false, _) if *method == Method::DELETE => Perm::Delete,
+        (false, _) => Perm::Write,
+    };
+    let rule: &'static [(&'static str, Perm)] = match (doctype, perm) {
+        (SALES_INVOICE, Perm::Read) => &[(SALES_INVOICE, Perm::Read)],
+        (SALES_INVOICE, Perm::Create) => &[(SALES_INVOICE, Perm::Create)],
+        (SALES_INVOICE, Perm::Submit) => &[(SALES_INVOICE, Perm::Submit)],
+        (SALES_INVOICE, Perm::Cancel) => &[(SALES_INVOICE, Perm::Cancel)],
+        (SALES_INVOICE, Perm::Delete) => &[(SALES_INVOICE, Perm::Delete)],
+        (SALES_INVOICE, _) => &[(SALES_INVOICE, Perm::Write)],
+        (_, Perm::Read) => &[(PURCHASE_INVOICE, Perm::Read)],
+        (_, Perm::Create) => &[(PURCHASE_INVOICE, Perm::Create)],
+        (_, Perm::Submit) => &[(PURCHASE_INVOICE, Perm::Submit)],
+        (_, Perm::Cancel) => &[(PURCHASE_INVOICE, Perm::Cancel)],
+        (_, Perm::Delete) => &[(PURCHASE_INVOICE, Perm::Delete)],
+        (_, _) => &[(PURCHASE_INVOICE, Perm::Write)],
+    };
+    Rule::Any(rule)
+}
 
 fn rule(method: &Method, path: &str) -> Option<Rule> {
     let path = path.strip_prefix("/api/v1").map_or(path, |rest| rest);
@@ -313,6 +343,15 @@ fn rule(method: &Method, path: &str) -> Option<Rule> {
         // Each MCP tool is checked against its own route by the MCP server.
         (_, p) if p == "/mcp" || p.starts_with("/mcp/") => Rule::Signed,
         (_, "/users" | "/users/{id}") => Rule::Admin,
+        (_, p) if p.starts_with("/sales-invoices") => {
+            invoice_rule(SALES_INVOICE, read, method, &p["/sales-invoices".len()..])
+        }
+        (_, p) if p.starts_with("/purchase-invoices") => invoice_rule(
+            PURCHASE_INVOICE,
+            read,
+            method,
+            &p["/purchase-invoices".len()..],
+        ),
         (true, "/series" | "/series/types") => Rule::Any(&[(SERIES, Perm::Read)]),
         (false, "/series") => Rule::Any(&[(SERIES, Perm::Create)]),
         (false, "/series/{prefix}") if *method == Method::DELETE => {

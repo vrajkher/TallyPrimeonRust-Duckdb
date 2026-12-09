@@ -9,6 +9,7 @@ pub mod chart;
 pub mod cost_centres;
 pub mod exchange_rates;
 pub mod imports;
+pub mod invoices;
 pub mod items;
 pub mod migrate;
 pub mod parties;

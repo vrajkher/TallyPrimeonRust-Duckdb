@@ -108,6 +108,11 @@ fn read_all(conn: &Connection, only: Option<i64>) -> Result<Vec<PaymentTerms>, S
     Ok(all)
 }
 
+/// The terms of a payment terms template, for invoices.
+pub(crate) fn terms_of(conn: &Connection, id: i64) -> Result<Vec<Term>, StoreError> {
+    Ok(get(conn, id)?.terms)
+}
+
 fn get(conn: &Connection, id: i64) -> Result<PaymentTerms, StoreError> {
     read_all(conn, Some(id))?
         .pop()

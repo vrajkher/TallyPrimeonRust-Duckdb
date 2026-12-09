@@ -6,6 +6,7 @@
 pub mod accounts;
 pub mod auth;
 pub mod doc;
+pub mod invoice;
 pub mod ledger;
 pub mod money;
 pub mod payment_terms;

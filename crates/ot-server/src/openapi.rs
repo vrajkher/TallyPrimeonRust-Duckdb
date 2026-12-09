@@ -508,18 +508,31 @@ async fn resource_rows(db: &Database, doctype: &'static str) -> Result<Vec<Value
 
 /// `GET /api/v1/resource/{doctype}`: `{"data": [...]}`, as Frappe's REST API answers.
 pub async fn list_resource(
+    state: State<Database>,
+    identity: Extension<Identity>,
+    path: Path<String>,
+    query: Query<ResourceQuery>,
+) -> Response {
+    match list_resource_inner(state, identity, path, query).await {
+        Ok(json) => json.into_response(),
+        Err(response) => *response,
+    }
+}
+
+async fn list_resource_inner(
     State(db): State<Database>,
     Extension(identity): Extension<Identity>,
     Path(doctype): Path<String>,
     Query(query): Query<ResourceQuery>,
-) -> Result<Json<Value>, Response> {
-    let doctype = resource_doctype(&doctype).ok_or_else(|| missing(&doctype).into_response())?;
+) -> Result<Json<Value>, Box<Response>> {
+    let doctype =
+        resource_doctype(&doctype).ok_or_else(|| Box::new(missing(&doctype).into_response()))?;
     identity
         .require(doctype, Perm::Read)
-        .map_err(IntoResponse::into_response)?;
+        .map_err(|e| Box::new(e.into_response()))?;
     let all = resource_rows(&db, doctype)
         .await
-        .map_err(IntoResponse::into_response)?;
+        .map_err(|e| Box::new(e.into_response()))?;
     let start = query.limit_start.unwrap_or(0);
     let length = query.limit_page_length.unwrap_or(20).min(500);
     let data: Vec<Value> = all.into_iter().skip(start).take(length).collect();
@@ -529,18 +542,30 @@ pub async fn list_resource(
 /// `GET /api/v1/resource/{doctype}/{name}`: one record by its name (or prefix, for
 /// number series; or id).
 pub async fn get_resource(
+    state: State<Database>,
+    identity: Extension<Identity>,
+    path: Path<(String, String)>,
+) -> Response {
+    match get_resource_inner(state, identity, path).await {
+        Ok(json) => json.into_response(),
+        Err(response) => *response,
+    }
+}
+
+async fn get_resource_inner(
     State(db): State<Database>,
     Extension(identity): Extension<Identity>,
     Path((doctype, name)): Path<(String, String)>,
-) -> Result<Json<Value>, Response> {
-    let doctype = resource_doctype(&doctype).ok_or_else(|| missing(&doctype).into_response())?;
+) -> Result<Json<Value>, Box<Response>> {
+    let doctype =
+        resource_doctype(&doctype).ok_or_else(|| Box::new(missing(&doctype).into_response()))?;
     identity
         .require(doctype, Perm::Read)
-        .map_err(IntoResponse::into_response)?;
+        .map_err(|e| Box::new(e.into_response()))?;
     let wanted = name.trim().to_lowercase();
     let found = resource_rows(&db, doctype)
         .await
-        .map_err(IntoResponse::into_response)?
+        .map_err(|e| Box::new(e.into_response()))?
         .into_iter()
         .find(|row| {
             ["name", "prefix"]
@@ -554,7 +579,9 @@ pub async fn get_resource(
                     == Some(wanted.clone())
         });
     found.map(|row| Json(json!({"data": row}))).ok_or_else(|| {
-        ApiError(StoreError::Missing(format!("{doctype} {name} not found."))).into_response()
+        Box::new(
+            ApiError(StoreError::Missing(format!("{doctype} {name} not found."))).into_response(),
+        )
     })
 }
 

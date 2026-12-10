@@ -105,6 +105,9 @@ pub enum Command {
     /// Sales and purchase invoices: draft, preview, submit, cancel.
     #[command(subcommand)]
     Invoice(InvoiceCommand),
+    /// Payments received and made, settled against invoices.
+    #[command(subcommand)]
+    Payment(PaymentCommand),
     /// Payment methods: cash, bank and transfers.
     #[command(subcommand, name = "payment-method")]
     PaymentMethod(PaymentMethodCommand),
@@ -217,6 +220,27 @@ pub enum InvoiceCommand {
         reason: String,
         #[arg(long)]
         purchase: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PaymentCommand {
+    /// List payments, newest first.
+    List,
+    /// Show one payment by its name, e.g. PAY-1001.
+    Show { name: String },
+    /// Work out a payment from JSON on standard input, without saving it.
+    Preview,
+    /// Save a draft payment from JSON on standard input, e.g.
+    /// {"date": "2026-05-20", "payment_method_id": 1, "allocations": [{"invoice_id": 3}]}.
+    Draft,
+    /// Submit a draft payment: post it and settle its invoices.
+    Submit { name: String },
+    /// Cancel a submitted payment; its invoices owe the amounts again.
+    Cancel {
+        name: String,
+        #[arg(long)]
+        reason: String,
     },
 }
 
@@ -877,6 +901,7 @@ pub fn run(cli: &Cli, command: &Command, input: &mut dyn BufRead) -> Result<Outp
             ))
         }
         Command::Invoice(command) => invoice_command(&path, command, input),
+        Command::Payment(command) => payment_command(&path, command, input),
         Command::Terms(TermsCommand::List) => {
             let rows = open_existing(&path)?.payment_terms()?;
             let text = rows
@@ -1350,6 +1375,173 @@ fn invoice_detail(invoice: &ot_store::invoices::Invoice) -> String {
         "Grand total", invoice.grand_total
     ));
     lines.join("\n")
+}
+
+fn payment_line(p: &ot_store::payments::Payment) -> String {
+    format!(
+        "{}\t{}\t{}\t{}\t{}",
+        p.name.as_deref().unwrap_or_default(),
+        p.date,
+        p.party_name,
+        p.amount,
+        p.status
+    )
+}
+
+fn payment_detail(p: &ot_store::payments::Payment) -> String {
+    let mut lines = vec![
+        format!(
+            "{} {} {}",
+            p.name.as_deref().unwrap_or("(preview)"),
+            p.date,
+            p.status
+        ),
+        format!(
+            "{} {} via {} ({})",
+            if p.payment_type == ot_store::payments::PaymentType::Pay {
+                "Paid to"
+            } else {
+                "Received from"
+            },
+            p.party_name,
+            p.payment_method_name,
+            p.payment_ledger_name
+        ),
+        format!("Amount\t{}", p.amount),
+    ];
+    if p.writeoff != "0.00" && !p.writeoff.trim_start_matches(['0', '.']).is_empty() {
+        lines.push(format!("Write-off\t{}", p.writeoff));
+    }
+    for a in &p.allocations {
+        lines.push(format!("  {}\t{}", a.invoice_name, a.amount));
+    }
+    for t in &p.taxes {
+        lines.push(format!(
+            "  Tax {} -> {}\t{}",
+            t.from_ledger_name, t.ledger_name, t.amount
+        ));
+    }
+    lines.join("\n")
+}
+
+fn read_payment_input(
+    input: &mut dyn BufRead,
+) -> Result<ot_store::payments::PaymentInput, CliError> {
+    let mut text = String::new();
+    input.read_to_string(&mut text)?;
+    serde_json::from_str(&text).map_err(|e| {
+        CliError::new(
+            ExitCode::Invalid,
+            format!("Give the payment as JSON on standard input: {e}"),
+        )
+    })
+}
+
+fn find_payment(store: &Store, name: &str) -> Result<ot_store::payments::Payment, CliError> {
+    let filter = ot_store::payments::PaymentFilter {
+        q: Some(name.trim().to_owned()),
+        ..Default::default()
+    };
+    store
+        .payments(&filter)?
+        .into_iter()
+        .find(|p| {
+            p.name
+                .as_deref()
+                .is_some_and(|n| n.eq_ignore_ascii_case(name.trim()))
+        })
+        .ok_or_else(|| {
+            CliError::new(
+                ExitCode::Missing,
+                format!("There is no payment {}.", name.trim()),
+            )
+        })
+}
+
+fn payment_command(
+    path: &Path,
+    command: &PaymentCommand,
+    input: &mut dyn BufRead,
+) -> Result<Output, CliError> {
+    use ot_store::payments::PaymentAction;
+    const ACTOR: &str = "Command line";
+    match command {
+        PaymentCommand::List => {
+            let rows = open_existing(path)?.payments(&Default::default())?;
+            let text = rows.iter().map(payment_line).collect::<Vec<_>>().join("\n");
+            Ok(Output::new(text, &rows))
+        }
+        PaymentCommand::Show { name } => {
+            let store = open_existing(path)?;
+            let found = find_payment(&store, name)?;
+            let payment = store.payment(found.id.unwrap_or_default())?;
+            Ok(Output::new(payment_detail(&payment), &payment))
+        }
+        PaymentCommand::Preview => {
+            let payment_input = read_payment_input(input)?;
+            let payment = open_existing(path)?.preview_payment(&payment_input)?;
+            Ok(Output::new(payment_detail(&payment), &payment))
+        }
+        PaymentCommand::Draft => {
+            let payment_input = read_payment_input(input)?;
+            let payment = open_existing(path)?.add_payment(payment_input)?;
+            Ok(Output::new(
+                format!(
+                    "Saved draft {}.",
+                    payment.name.as_deref().unwrap_or_default()
+                ),
+                &payment,
+            ))
+        }
+        PaymentCommand::Submit { name } => {
+            let mut store = open_existing(path)?;
+            let found = find_payment(&store, name)?;
+            let payment = store.submit_payment(
+                found.id.unwrap_or_default(),
+                &PaymentAction {
+                    revision: found.revision,
+                    reason: None,
+                },
+                ACTOR,
+            )?;
+            let settled = payment
+                .allocations
+                .iter()
+                .map(|a| a.invoice_name.clone())
+                .collect::<Vec<_>>()
+                .join(", ");
+            Ok(Output::new(
+                if settled.is_empty() {
+                    format!("Submitted {}.", payment.name.as_deref().unwrap_or_default())
+                } else {
+                    format!(
+                        "Submitted {}, settling {settled}.",
+                        payment.name.as_deref().unwrap_or_default()
+                    )
+                },
+                &payment,
+            ))
+        }
+        PaymentCommand::Cancel { name, reason } => {
+            let mut store = open_existing(path)?;
+            let found = find_payment(&store, name)?;
+            let payment = store.cancel_payment(
+                found.id.unwrap_or_default(),
+                &PaymentAction {
+                    revision: found.revision,
+                    reason: Some(reason.clone()),
+                },
+                ACTOR,
+            )?;
+            Ok(Output::new(
+                format!(
+                    "Cancelled {}; its invoices owe the amounts again.",
+                    payment.name.as_deref().unwrap_or_default()
+                ),
+                &payment,
+            ))
+        }
+    }
 }
 
 fn read_invoice_input(
@@ -1987,6 +2179,89 @@ mod tests {
         exec(&dir, &["party", "delete", &id.to_string()], "").unwrap();
         let gone = exec(&dir, &["party", "delete", &id.to_string()], "");
         assert_eq!(gone.unwrap_err().code, ExitCode::Missing);
+    }
+
+    #[test]
+    fn payments_from_the_command_line() {
+        let dir = temp("payments");
+        exec(&dir, &["migrate"], "").unwrap();
+        let book = dir.join("book.duckdb");
+        let (party, item, cash) = {
+            let mut store = Store::open(&book).unwrap();
+            let setup: ot_store::chart::CompanySetup = serde_json::from_value(json!({
+                "company_name": "Shree Traders", "country": "India", "bank_name": "HDFC Bank"
+            }))
+            .unwrap();
+            store
+                .setup_company(setup, ot_core::setup::today_utc())
+                .unwrap();
+            let party = store
+                .add_party(
+                    serde_json::from_value(json!({"name": "Asha Stores", "role": "customer"}))
+                        .unwrap(),
+                )
+                .unwrap();
+            let item = store
+                .add_item(
+                    serde_json::from_value(json!({"name": "Basmati Rice", "rate": "125.50"}))
+                        .unwrap(),
+                )
+                .unwrap();
+            let cash = store
+                .payment_methods()
+                .unwrap()
+                .into_iter()
+                .find(|m| m.name == "Cash")
+                .unwrap()
+                .id;
+            (party.id, item.id, cash)
+        };
+        let today = ot_core::setup::today_utc().to_string();
+        let body = json!({"party_id": party, "date": today, "items": [{"item_id": item, "quantity": "2"}]});
+        exec(&dir, &["invoice", "draft"], &body.to_string()).unwrap();
+        exec(&dir, &["invoice", "submit", "SINV-1001"], "").unwrap();
+        let invoice_id = Store::open(&book)
+            .unwrap()
+            .invoices(ot_store::invoices::InvoiceKind::Sales, &Default::default())
+            .unwrap()[0]
+            .id
+            .unwrap();
+        let payment = json!({"date": today, "payment_method_id": cash,
+            "allocations": [{"invoice_id": invoice_id}]})
+        .to_string();
+        let preview = exec(&dir, &["payment", "preview"], &payment).unwrap();
+        assert!(
+            preview.text.contains("Received from Asha Stores via Cash"),
+            "{}",
+            preview.text
+        );
+        assert!(preview.text.contains("251.00"), "{}", preview.text);
+        let draft = exec(&dir, &["payment", "draft"], &payment).unwrap();
+        assert_eq!(draft.text, "Saved draft PAY-1001.");
+        let submitted = exec(&dir, &["payment", "submit", "pay-1001"], "").unwrap();
+        assert_eq!(submitted.text, "Submitted PAY-1001, settling SINV-1001.");
+        let invoices = exec(&dir, &["invoice", "list"], "").unwrap();
+        assert!(invoices.text.contains("Paid"), "{}", invoices.text);
+        let missing = exec(&dir, &["payment", "show", "PAY-9999"], "");
+        assert_eq!(missing.unwrap_err().code, ExitCode::Missing);
+        let cancelled = exec(
+            &dir,
+            &[
+                "payment",
+                "cancel",
+                "PAY-1001",
+                "--reason",
+                "Cheque bounced",
+            ],
+            "",
+        )
+        .unwrap();
+        assert_eq!(
+            cancelled.text,
+            "Cancelled PAY-1001; its invoices owe the amounts again."
+        );
+        let invoices = exec(&dir, &["invoice", "list"], "").unwrap();
+        assert!(invoices.text.contains("Unpaid"), "{}", invoices.text);
     }
 
     #[test]

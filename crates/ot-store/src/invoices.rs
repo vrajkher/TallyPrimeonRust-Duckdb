@@ -198,6 +198,7 @@ pub struct Invoice {
     pub grand_total: String,
     /// The grand total in the company currency.
     pub base_grand_total: String,
+    /// What is still to be paid, in the company currency, as Frappe Books keeps it.
     pub outstanding: String,
     pub docstatus: i32,
     /// Saved, Unpaid, Partly Paid, Paid or Cancelled.
@@ -817,7 +818,7 @@ fn present(conn: &Connection, draft: &Draft) -> Result<Invoice, StoreError> {
         total_tax: money(calc.total_tax, precision),
         grand_total: money(calc.grand_total, precision),
         base_grand_total: money(calc.base_grand_total, company_precision),
-        outstanding: money(Decimal::ZERO, precision),
+        outstanding: money(Decimal::ZERO, company_precision),
         docstatus: 0,
         status: ListStatus::Saved,
         voucher_id: None,
@@ -913,7 +914,8 @@ fn read_header(row: &duckdb::Row<'_>) -> duckdb::Result<Invoice> {
         grand_total: amount(row.get(17)?),
         // Fixed up with the company precision by `finish`.
         base_grand_total: row.get::<_, Option<String>>(18)?.unwrap_or_default(),
-        outstanding: amount(row.get(19)?),
+        // Fixed up with the company precision by `finish`.
+        outstanding: row.get::<_, Option<String>>(19)?.unwrap_or_default(),
         docstatus,
         status: ListStatus::Saved,
         voucher_id: row.get(21)?,
@@ -927,13 +929,13 @@ fn finish(invoice: &mut Invoice, company_precision: u32) {
     invoice.base_grand_total = money(base, company_precision);
     let status = DocStatus::from_i32(invoice.docstatus).unwrap_or(DocStatus::Draft);
     let outstanding = Decimal::from_str(&invoice.outstanding).unwrap_or_default();
-    let grand = Decimal::from_str(&invoice.grand_total).unwrap_or_default();
+    invoice.outstanding = money(outstanding, company_precision);
     invoice.status = list_status(
         status,
         false,
         &StatusFacts::Invoice {
             outstanding,
-            base_grand_total: grand,
+            base_grand_total: base,
             is_returned: false,
             is_fully_returned: false,
         },
@@ -1383,7 +1385,7 @@ impl Store {
             },
         )?;
         tx.execute(
-            "UPDATE invoices SET docstatus = 1, voucher_id = ?, outstanding = grand_total,
+            "UPDATE invoices SET docstatus = 1, voucher_id = ?, outstanding = base_grand_total,
                 revision = revision + 1
              WHERE id = ?",
             params![voucher_id, id],
@@ -1411,7 +1413,7 @@ impl Store {
                 "Only submitted invoices can be cancelled, and {name} is not."
             )));
         }
-        if current.outstanding != current.grand_total {
+        if current.outstanding != current.base_grand_total {
             return Err(StoreError::Conflict(format!(
                 "{name} has payments. Cancel them first."
             )));

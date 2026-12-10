@@ -1205,6 +1205,89 @@ fn invoice_routes(router: Router<AppState>, prefix: &str, kind: InvoiceKind) -> 
         )
 }
 
+use ot_store::payments::{Payment, PaymentAction, PaymentFilter, PaymentInput};
+
+async fn list_payments(
+    State(db): State<Database>,
+    Query(filter): Query<PaymentFilter>,
+) -> ApiResult<Json<Vec<Payment>>> {
+    db.read(move |store| store.payments(&filter))
+        .await
+        .map(Json)
+        .map_err(ApiError)
+}
+
+async fn get_payment(State(db): State<Database>, Path(id): Path<i64>) -> ApiResult<Json<Payment>> {
+    db.read(move |store| store.payment(id))
+        .await
+        .map(Json)
+        .map_err(ApiError)
+}
+
+async fn preview_payment(
+    State(db): State<Database>,
+    Json(input): Json<PaymentInput>,
+) -> ApiResult<Json<Payment>> {
+    db.read(move |store| store.preview_payment(&input))
+        .await
+        .map(Json)
+        .map_err(ApiError)
+}
+
+async fn add_payment(
+    State(db): State<Database>,
+    Json(input): Json<PaymentInput>,
+) -> ApiResult<(StatusCode, Json<Payment>)> {
+    db.write(move |store| store.add_payment(input))
+        .await
+        .map(|payment| (StatusCode::CREATED, Json(payment)))
+        .map_err(ApiError)
+}
+
+async fn update_payment(
+    State(db): State<Database>,
+    Path(id): Path<i64>,
+    Json(input): Json<PaymentInput>,
+) -> ApiResult<Json<Payment>> {
+    db.write(move |store| store.update_payment(id, input))
+        .await
+        .map(Json)
+        .map_err(ApiError)
+}
+
+async fn delete_payment(State(db): State<Database>, Path(id): Path<i64>) -> ApiResult<StatusCode> {
+    db.write(move |store| store.delete_payment(id))
+        .await
+        .map(|()| StatusCode::NO_CONTENT)
+        .map_err(ApiError)
+}
+
+async fn submit_payment(
+    State(db): State<Database>,
+    Extension(identity): Extension<Identity>,
+    Path(id): Path<i64>,
+    Json(action): Json<PaymentAction>,
+) -> ApiResult<Json<Payment>> {
+    let actor = identity.actor();
+    db.write(move |store| store.submit_payment(id, &action, &actor))
+        .await
+        .map(Json)
+        .map_err(ApiError)
+}
+
+async fn cancel_payment(
+    State(db): State<Database>,
+    Extension(identity): Extension<Identity>,
+    Path(id): Path<i64>,
+    Json(action): Json<PaymentAction>,
+) -> ApiResult<Json<Payment>> {
+    let actor = identity.actor();
+    db.write(move |store| store.cancel_payment(id, &action, &actor))
+        .await
+        .map(Json)
+        .map_err(ApiError)
+}
+
 fn book_routes() -> Router<AppState> {
     let router = Router::new()
         .route("/ledgers", get(list_ledgers).post(add_ledger))
@@ -1332,6 +1415,15 @@ fn book_routes() -> Router<AppState> {
         .route("/users/{id}", post(auth::change_user))
         .route("/tokens", get(auth::list_tokens).post(auth::add_token))
         .route("/tokens/{id}", delete(auth::revoke_token));
+    let router = router
+        .route("/payments", get(list_payments).post(add_payment))
+        .route("/payments/preview", post(preview_payment))
+        .route(
+            "/payments/{id}",
+            get(get_payment).post(update_payment).delete(delete_payment),
+        )
+        .route("/payments/{id}/submit", post(submit_payment))
+        .route("/payments/{id}/cancel", post(cancel_payment));
     let router = invoice_routes(router, "/sales-invoices", InvoiceKind::Sales);
     invoice_routes(router, "/purchase-invoices", InvoiceKind::Purchase)
 }

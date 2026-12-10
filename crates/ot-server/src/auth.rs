@@ -277,6 +277,18 @@ const PAYMENT_METHOD: &str = "Books Payment Method";
 const SALES_INVOICE: &str = "Books Sales Invoice";
 const PURCHASE_INVOICE: &str = "Books Purchase Invoice";
 
+/// The rule for a payment route, as for an invoice.
+fn payment_rule(read: bool, method: &Method, rest: &str) -> Rule {
+    match (read, rest) {
+        (true, _) => Rule::Any(&[(PAYMENT, Perm::Read)]),
+        (false, "" | "/preview") => Rule::Any(&[(PAYMENT, Perm::Create)]),
+        (false, "/{id}/submit") => Rule::Any(&[(PAYMENT, Perm::Submit)]),
+        (false, "/{id}/cancel") => Rule::Any(&[(PAYMENT, Perm::Cancel)]),
+        (false, _) if *method == Method::DELETE => Rule::Any(&[(PAYMENT, Perm::Delete)]),
+        (false, _) => Rule::Any(&[(PAYMENT, Perm::Write)]),
+    }
+}
+
 /// The rule for an invoice route, by the DocType of its kind.
 fn invoice_rule(doctype: &'static str, read: bool, method: &Method, rest: &str) -> Rule {
     let perm = match (read, rest) {
@@ -343,6 +355,7 @@ fn rule(method: &Method, path: &str) -> Option<Rule> {
         // Each MCP tool is checked against its own route by the MCP server.
         (_, p) if p == "/mcp" || p.starts_with("/mcp/") => Rule::Signed,
         (_, "/users" | "/users/{id}") => Rule::Admin,
+        (_, p) if p.starts_with("/payments") => payment_rule(read, method, &p["/payments".len()..]),
         (_, p) if p.starts_with("/sales-invoices") => {
             invoice_rule(SALES_INVOICE, read, method, &p["/sales-invoices".len()..])
         }

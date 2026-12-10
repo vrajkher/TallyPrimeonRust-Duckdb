@@ -15,6 +15,7 @@ pub mod migrate;
 pub mod parties;
 pub mod payment_methods;
 pub mod payment_terms;
+pub mod payments;
 pub mod periods;
 pub mod reports;
 pub mod series;

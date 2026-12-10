@@ -529,6 +529,11 @@ impl Store {
                 "This entry was posted by {invoice}. Cancel or amend the invoice instead."
             )));
         }
+        if let Some(payment) = crate::payments::payment_of_voucher(&tx, id)? {
+            return Err(StoreError::Conflict(format!(
+                "This entry was posted by {payment}. Cancel the payment instead."
+            )));
+        }
         ensure_open(&tx, &current.date)?;
         ensure_unmatched(&tx, id, current.revision)?;
         let mut revision = read_revision(&tx, id, current.revision)?;

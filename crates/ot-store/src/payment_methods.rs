@@ -34,7 +34,7 @@ impl MethodType {
         }
     }
 
-    fn from_key(key: &str) -> Self {
+    pub(crate) fn from_key(key: &str) -> Self {
         match key {
             "bank" => Self::Bank,
             "transfer" => Self::Transfer,
@@ -44,7 +44,7 @@ impl MethodType {
 
     /// Cash methods take cash accounts; other methods cash or bank, as the Books
     /// payment form offers (Frappe's validate_payment_account).
-    fn account_types(self) -> &'static [AccountType] {
+    pub(crate) fn account_types(self) -> &'static [AccountType] {
         match self {
             Self::Cash => &[AccountType::Cash],
             Self::Bank | Self::Transfer => &[AccountType::Cash, AccountType::Bank],

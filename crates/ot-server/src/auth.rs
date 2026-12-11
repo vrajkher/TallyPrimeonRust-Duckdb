@@ -294,7 +294,7 @@ fn invoice_rule(doctype: &'static str, read: bool, method: &Method, rest: &str) 
     let perm = match (read, rest) {
         (true, _) => Perm::Read,
         // A preview saves nothing; it needs the right to create one.
-        (false, "" | "/preview") => Perm::Create,
+        (false, "" | "/preview" | "/{id}/return") => Perm::Create,
         (false, "/{id}/submit") => Perm::Submit,
         (false, "/{id}/cancel") => Perm::Cancel,
         (false, _) if *method == Method::DELETE => Perm::Delete,

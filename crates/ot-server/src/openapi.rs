@@ -447,6 +447,12 @@ pub const OPERATIONS: &[Operation] = &[
         "Cancel a submitted sales invoice",
     ),
     op(
+        "post",
+        "/sales-invoices/{id}/return",
+        "Sales",
+        "Save a draft credit note of what is not yet returned",
+    ),
+    op(
         "get",
         "/purchase-invoices",
         "Purchases",
@@ -493,6 +499,12 @@ pub const OPERATIONS: &[Operation] = &[
         "/purchase-invoices/{id}/cancel",
         "Purchases",
         "Cancel a submitted purchase invoice",
+    ),
+    op(
+        "post",
+        "/purchase-invoices/{id}/return",
+        "Purchases",
+        "Save a draft debit note of what is not yet returned",
     ),
 ];
 
@@ -745,6 +757,7 @@ mod tests {
                 ("get", "/{id}"),
                 ("post", "/{id}"),
                 ("delete", "/{id}"),
+                ("post", "/{id}/return"),
                 ("post", "/{id}/submit"),
                 ("post", "/{id}/cancel"),
             ] {

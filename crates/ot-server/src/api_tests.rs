@@ -2260,3 +2260,133 @@ async fn payments_settle_invoices_with_frappe_rights() {
         .await;
     assert_eq!(reopened.body["status"], "Unpaid");
 }
+
+#[tokio::test]
+async fn credit_notes_return_sales_invoices() {
+    let app = App::new();
+    let asha = set_up_admin(&app).await;
+    app.post(
+        "/api/v1/company/setup",
+        &asha.write(),
+        json!({"company_name": "Shree Traders", "country": "India", "bank_name": "HDFC Bank"}),
+    )
+    .await;
+    let customer = app
+        .post(
+            "/api/v1/parties",
+            &asha.write(),
+            json!({"name": "Asha Stores", "role": "customer"}),
+        )
+        .await
+        .body["id"]
+        .as_i64()
+        .unwrap();
+    let rice = app
+        .post(
+            "/api/v1/items",
+            &asha.write(),
+            json!({"name": "Basmati Rice", "rate": "100"}),
+        )
+        .await
+        .body["id"]
+        .as_i64()
+        .unwrap();
+    let created = app
+        .post(
+            "/api/v1/sales-invoices",
+            &asha.write(),
+            json!({"party_id": customer, "date": "2026-05-10",
+                   "items": [{"item_id": rice, "quantity": "3"}]}),
+        )
+        .await;
+    let id = created.body["id"].as_i64().unwrap();
+    app.post(
+        &format!("/api/v1/sales-invoices/{id}/submit"),
+        &asha.write(),
+        json!({"revision": 1}),
+    )
+    .await;
+    let make_return = format!("/api/v1/sales-invoices/{id}/return");
+    let off = app
+        .post(&make_return, &asha.write(), json!({"date": "2026-05-12"}))
+        .await;
+    assert_eq!(off.status, StatusCode::BAD_REQUEST, "{}", off.body);
+    let on = app
+        .post(
+            "/api/v1/settings/accounting",
+            &asha.write(),
+            json!({"enable_invoice_returns": true}),
+        )
+        .await;
+    assert_eq!(on.status, StatusCode::OK, "{}", on.body);
+
+    app.post(
+        "/api/v1/users",
+        &asha.write(),
+        json!({"username": "veena", "full_name": "veena", "password": "another long secret", "roles": ["viewer"]}),
+    )
+    .await;
+    let veena = Browser::from(
+        &app.post(
+            "/api/v1/session",
+            &[],
+            json!({"username": "veena", "password": "another long secret"}),
+        )
+        .await,
+    );
+    let denied = app
+        .post(&make_return, &veena.write(), json!({"date": "2026-05-12"}))
+        .await;
+    assert_eq!(denied.status, StatusCode::FORBIDDEN);
+
+    let draft = app
+        .post(&make_return, &asha.write(), json!({"date": "2026-05-12"}))
+        .await;
+    assert_eq!(draft.status, StatusCode::CREATED, "{}", draft.body);
+    assert_eq!(draft.body["return_against_name"], "SINV-1001");
+    assert_eq!(draft.body["grand_total"], "-300.00");
+    let return_id = draft.body["id"].as_i64().unwrap();
+    // Keep only one of the three units.
+    let edited = app
+        .post(
+            &format!("/api/v1/sales-invoices/{return_id}"),
+            &asha.write(),
+            json!({"party_id": customer, "date": "2026-05-12", "return_against": id,
+                   "items": [{"item_id": rice, "quantity": "1"}], "revision": 1}),
+        )
+        .await;
+    assert_eq!(edited.status, StatusCode::OK, "{}", edited.body);
+    assert_eq!(edited.body["grand_total"], "-100.00");
+    let submitted = app
+        .post(
+            &format!("/api/v1/sales-invoices/{return_id}/submit"),
+            &asha.write(),
+            json!({"revision": 2}),
+        )
+        .await;
+    assert_eq!(submitted.status, StatusCode::OK, "{}", submitted.body);
+    assert_eq!(submitted.body["status"], "Return");
+    let voucher = submitted.body["voucher_id"].as_i64().unwrap();
+    let entry = app
+        .get(&format!("/api/v1/vouchers/{voucher}"), &asha.read())
+        .await;
+    assert_eq!(entry.body["type_name"], "Credit Note");
+    let returns = app
+        .get(
+            &format!("/api/v1/sales-invoices?return_against={id}"),
+            &asha.read(),
+        )
+        .await;
+    assert_eq!(returns.body.as_array().unwrap().len(), 1);
+    let original = app
+        .get(&format!("/api/v1/sales-invoices/{id}"), &asha.read())
+        .await;
+    assert_eq!(original.body["is_returned"], true);
+    assert_eq!(original.body["is_fully_returned"], false);
+    // The rest can still be returned, and no more.
+    let rest = app
+        .post(&make_return, &asha.write(), json!({"date": "2026-05-13"}))
+        .await;
+    assert_eq!(rest.status, StatusCode::CREATED, "{}", rest.body);
+    assert_eq!(rest.body["grand_total"], "-200.00");
+}

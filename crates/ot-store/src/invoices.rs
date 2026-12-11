@@ -140,6 +140,10 @@ pub struct InvoiceInput {
     #[serde(default)]
     pub terms: Option<String>,
     pub items: Vec<InvoiceItemInput>,
+    /// The submitted invoice this one returns, making it a credit note (sales) or debit
+    /// note (purchases): its quantities count as negative. Set once.
+    #[serde(default)]
+    pub return_against: Option<i64>,
     /// The revision being changed; required on update.
     #[serde(default)]
     pub revision: Option<i32>,
@@ -201,8 +205,14 @@ pub struct Invoice {
     /// What is still to be paid, in the company currency, as Frappe Books keeps it.
     pub outstanding: String,
     pub docstatus: i32,
-    /// Saved, Unpaid, Partly Paid, Paid or Cancelled.
+    /// Saved, Unpaid, Partly Paid, Paid, Return, Return Issued or Cancelled.
     pub status: ListStatus,
+    /// The invoice this one returns.
+    pub return_against: Option<i64>,
+    pub return_against_name: Option<String>,
+    /// Submitted returns take back some of this invoice's items, or all of them.
+    pub is_returned: bool,
+    pub is_fully_returned: bool,
     pub voucher_id: Option<i64>,
     pub revision: i32,
 }
@@ -222,6 +232,19 @@ pub struct InvoiceFilter {
     pub from: Option<String>,
     #[serde(default)]
     pub to: Option<String>,
+    /// The returns against this invoice.
+    #[serde(default)]
+    pub return_against: Option<i64>,
+}
+
+/// `POST .../{id}/return`: what makes the return of an invoice.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReturnRequest {
+    /// `YYYY-MM-DD`.
+    pub date: String,
+    #[serde(default)]
+    pub series: Option<String>,
 }
 
 /// `POST .../{id}/submit` and `.../{id}/cancel`.
@@ -281,6 +304,7 @@ struct Draft {
     terms: Option<String>,
     rows: Vec<DraftRow>,
     calculation: Calculation,
+    return_against: Option<(i64, String)>,
 }
 
 struct DraftRow {
@@ -441,8 +465,25 @@ fn prepare(
     kind: InvoiceKind,
     input: &InvoiceInput,
     saved_series: Option<&str>,
+    this_id: Option<i64>,
 ) -> Result<Draft, StoreError> {
     let settings = settings_of(conn)?;
+    let original = match input.return_against {
+        Some(id) => {
+            if !settings.enable_invoice_returns {
+                return Err(invalid(
+                    "Enable Invoice Returns is turned off in Accounting Settings.",
+                ));
+            }
+            Some(original_facts(conn, kind, id)?)
+        }
+        None => None,
+    };
+    let fixed_discounts = original
+        .as_ref()
+        .map(|o| fixed_discounts_per_unit(conn, o.id))
+        .transpose()?
+        .unwrap_or_default();
     let company = Currency::new(&settings.currency).map_err(|e| invalid(e.to_string()))?;
     let chart = chart_of(conn)?;
     let date = validated_date(input.date.trim())?.to_owned();
@@ -586,11 +627,13 @@ fn prepare(
             Some(text) => decimal(text, "quantity", 6)?,
             None => Decimal::ONE,
         };
-        if quantity.is_sign_negative() && !quantity.is_zero() {
-            return Err(invalid(format!(
-                "Row #{n}: Item quantity cannot be negative."
-            )));
-        }
+        // As Frappe's set_quantity_signs: a return takes quantities back, so they are
+        // negative; every other invoice's are positive.
+        let quantity = if original.is_some() {
+            -quantity.abs()
+        } else {
+            quantity.abs()
+        };
         if item.is_whole && !quantity.fract().is_zero() {
             return Err(invalid(format!(
                 "Row #{n}: Quantity in {} must be a whole number.",
@@ -627,6 +670,15 @@ fn prepare(
             .map(|t| decimal(t, "discount amount", 6))
             .transpose()?
             .filter(|d| !d.is_zero());
+        // As Frappe's share_fixed_row_discounts: a fixed discount on a return is the
+        // original's per unit, times the quantity returned.
+        let discount_amount = match (discount_amount, fixed_discounts.get(&row.item_id)) {
+            (Some(_), Some(per_unit)) => {
+                Some(invoice::rounded(*per_unit * quantity.abs(), precision))
+                    .filter(|d| !d.is_zero())
+            }
+            (amount, _) => amount,
+        };
         let discount = match (discount_percent, discount_amount) {
             (Some(_), Some(_)) => {
                 return Err(invalid(format!(
@@ -683,6 +735,18 @@ fn prepare(
     if !calculation.total_discount.is_zero() && settings.discount_ledger_id.is_none() {
         return Err(invalid(invoice::InvoiceError::DiscountAccount.to_string()));
     }
+    if let Some(original) = &original {
+        validate_return(
+            conn,
+            original,
+            input.party_id,
+            this_id,
+            &rows,
+            &calculation,
+            input.discount_after_tax,
+            precision,
+        )?;
+    }
 
     let series = match (saved_series, input.series.as_deref()) {
         (Some(saved), Some(asked)) if saved != asked.trim() => {
@@ -733,7 +797,349 @@ fn prepare(
         terms,
         rows,
         calculation,
+        return_against: original.map(|o| (o.id, o.name)),
     })
+}
+
+/// The original of a return, as `validate_return` needs it.
+struct Original {
+    id: i64,
+    name: String,
+    party_id: i64,
+    grand_total: Decimal,
+}
+
+fn original_facts(conn: &Connection, kind: InvoiceKind, id: i64) -> Result<Original, StoreError> {
+    let found: Option<(String, i64, i32, Option<i64>, String)> = conn
+        .query_row(
+            "SELECT name, party_id, docstatus, return_against, CAST(grand_total AS VARCHAR)
+             FROM invoices WHERE id = ? AND kind = ?",
+            params![id, kind.key()],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )
+        .optional()?;
+    match found {
+        Some((name, party_id, 1, None, total)) => Ok(Original {
+            id,
+            name,
+            party_id,
+            grand_total: Decimal::from_str(&total).unwrap_or_default(),
+        }),
+        _ => Err(invalid(
+            "Returns can only reference a submitted original invoice.",
+        )),
+    }
+}
+
+/// Per item: the quantity an invoice's rows hold, as a positive number.
+fn item_quantities(
+    conn: &Connection,
+    sql_where: &str,
+    id: i64,
+    exclude: Option<i64>,
+) -> Result<std::collections::BTreeMap<i64, Decimal>, StoreError> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT r.item_id, CAST(r.quantity AS VARCHAR) FROM invoice_items r
+         JOIN invoices i ON i.id = r.invoice_id
+         WHERE {sql_where} AND (? IS NULL OR i.id <> ?)"
+    ))?;
+    let rows = statement
+        .query_map(params![id, exclude, exclude], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<duckdb::Result<Vec<_>>>()?;
+    let mut out = std::collections::BTreeMap::new();
+    for (item, quantity) in rows {
+        *out.entry(item).or_insert(Decimal::ZERO) +=
+            Decimal::from_str(&quantity).unwrap_or_default().abs();
+    }
+    Ok(out)
+}
+
+const ORIGINAL_ROWS: &str = "i.id = ?";
+const SUBMITTED_RETURNS: &str = "i.return_against = ? AND i.docstatus = 1";
+
+/// As Frappe's _fixed_discounts_per_unit: per item, the original's fixed discounts
+/// over the quantity they were given on.
+fn fixed_discounts_per_unit(
+    conn: &Connection,
+    original_id: i64,
+) -> Result<std::collections::BTreeMap<i64, Decimal>, StoreError> {
+    let mut statement = conn.prepare(
+        "SELECT item_id, CAST(SUM(discount_amount) AS VARCHAR), CAST(SUM(ABS(quantity)) AS VARCHAR)
+         FROM invoice_items WHERE invoice_id = ? AND discount_amount IS NOT NULL
+         GROUP BY item_id",
+    )?;
+    let rows = statement
+        .query_map(params![original_id], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<duckdb::Result<Vec<_>>>()?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(item, discount, quantity)| {
+            let quantity = Decimal::from_str(&quantity).ok().filter(|q| !q.is_zero())?;
+            Some((item, Decimal::from_str(&discount).ok()? / quantity))
+        })
+        .collect())
+}
+
+/// What each row of a saved invoice charges per unit, net of its discount and with its
+/// tax, worked out again from its rows; and how many taxes each row has.
+fn unit_values(conn: &Connection, invoice_id: i64) -> Result<Vec<(i64, Decimal)>, StoreError> {
+    let (discount_after_tax, rate, currency): (bool, String, String) = conn.query_row(
+        "SELECT discount_after_tax, CAST(exchange_rate AS VARCHAR), currency FROM invoices WHERE id = ?",
+        params![invoice_id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    let precision = u32::from(
+        Currency::new(&currency)
+            .unwrap_or_else(|_| Currency::inr())
+            .precision(),
+    );
+    let mut statement = conn.prepare(
+        "SELECT item_id, ledger_id, CAST(rate AS VARCHAR), CAST(quantity AS VARCHAR), tax_id,
+                CAST(discount_percent AS VARCHAR), CAST(discount_amount AS VARCHAR)
+         FROM invoice_items WHERE invoice_id = ? ORDER BY idx",
+    )?;
+    type Line = (
+        i64,
+        i64,
+        String,
+        String,
+        Option<i64>,
+        Option<String>,
+        Option<String>,
+    );
+    let lines = statement
+        .query_map(params![invoice_id], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+                row.get(6)?,
+            ))
+        })?
+        .collect::<duckdb::Result<Vec<Line>>>()?;
+    let mut items = Vec::with_capacity(lines.len());
+    let mut rows = Vec::with_capacity(lines.len());
+    for (item, account, rate, quantity, tax_id, percent, amount) in lines {
+        let d = |t: &str| Decimal::from_str(t).unwrap_or_default();
+        items.push(item);
+        rows.push(Row {
+            account,
+            rate: d(&rate),
+            quantity: d(&quantity),
+            discount: match (read_decimal(percent), read_decimal(amount)) {
+                (Some(p), _) => RowDiscount::Percent(p),
+                (None, Some(a)) => RowDiscount::Amount(a),
+                _ => RowDiscount::None,
+            },
+            taxes: tax_id
+                .map(|id| tax_rates(conn, id))
+                .transpose()?
+                .unwrap_or_default(),
+        });
+    }
+    let calc = invoice::calculate(
+        &rows,
+        discount_after_tax,
+        precision,
+        Decimal::from_str(&rate).unwrap_or(Decimal::ONE),
+        precision,
+    )
+    .map_err(|e| invalid(e.to_string()))?;
+    Ok(items
+        .into_iter()
+        .zip(rows.iter().zip(&calc.rows))
+        .map(|(item, (row, totals))| (item, unit_value(row, totals, discount_after_tax)))
+        .collect())
+}
+
+/// As Frappe's _unit_value.
+fn unit_value(row: &Row, totals: &RowTotals, discount_after_tax: bool) -> Decimal {
+    let total = if discount_after_tax {
+        totals.discounted_total
+    } else {
+        totals.taxed_total
+    };
+    if row.quantity.is_zero() {
+        Decimal::ZERO
+    } else {
+        (total / row.quantity).abs()
+    }
+}
+
+/// As Frappe's validate_return: a return takes back no more of each item than its
+/// invoice held, at no more than it was sold for, and no more value than it billed.
+#[allow(clippy::too_many_arguments)]
+fn validate_return(
+    conn: &Connection,
+    original: &Original,
+    party_id: i64,
+    this_id: Option<i64>,
+    rows: &[DraftRow],
+    calculation: &Calculation,
+    discount_after_tax: bool,
+    precision: u32,
+) -> Result<(), StoreError> {
+    if original.party_id != party_id {
+        return Err(invalid(
+            "A return must use the same party as the original invoice.",
+        ));
+    }
+    let item_name = |id: i64| -> Result<String, StoreError> {
+        Ok(
+            conn.query_row("SELECT name FROM items WHERE id = ?", params![id], |r| {
+                r.get(0)
+            })?,
+        )
+    };
+    // As _validate_returned_rows.
+    let sold = item_quantities(conn, ORIGINAL_ROWS, original.id, None)?;
+    let mut returned = item_quantities(conn, SUBMITTED_RETURNS, original.id, this_id)?;
+    let earlier_rows: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM invoice_items r JOIN invoices i ON i.id = r.invoice_id
+         WHERE i.return_against = ? AND i.docstatus = 1 AND (? IS NULL OR i.id <> ?)",
+        params![original.id, this_id, this_id],
+        |row| row.get(0),
+    )?;
+    for row in rows {
+        *returned.entry(row.item_id).or_insert(Decimal::ZERO) += row.quantity.abs();
+    }
+    for (item, quantity) in &returned {
+        let moved = sold.get(item).copied().unwrap_or_default();
+        if *quantity > moved {
+            return Err(invalid(format!(
+                "Returns of {} exceed the quantity of {} in {}.",
+                item_name(*item)?,
+                show(moved),
+                original.name
+            )));
+        }
+    }
+    // As _validate_returned_rates: at most what each item was sold for per unit.
+    let mut best: std::collections::BTreeMap<i64, Decimal> = std::collections::BTreeMap::new();
+    for (item, value) in unit_values(conn, original.id)? {
+        let entry = best.entry(item).or_insert(Decimal::ZERO);
+        *entry = (*entry).max(value);
+    }
+    let unit = Decimal::new(1, precision);
+    let mut tax_counts = Vec::with_capacity(rows.len());
+    for row in rows {
+        let count = match row.tax_id {
+            Some(id) => tax_rates(conn, id)?.len(),
+            None => 0,
+        };
+        tax_counts.push(count);
+    }
+    for (index, ((row, totals), taxes)) in rows
+        .iter()
+        .zip(&calculation.rows)
+        .zip(&tax_counts)
+        .enumerate()
+    {
+        let Some(sold_at) = best.get(&row.item_id) else {
+            continue;
+        };
+        let value = if row.quantity.is_zero() {
+            Decimal::ZERO
+        } else {
+            let total = if discount_after_tax {
+                totals.discounted_total
+            } else {
+                totals.taxed_total
+            };
+            (total / row.quantity).abs()
+        };
+        if value > *sold_at + unit * Decimal::from(2 + *taxes as i64) {
+            return Err(invalid(format!(
+                "Row #{}: {} cannot be returned at more than it was sold for in {}.",
+                index + 1,
+                item_name(row.item_id)?,
+                original.name
+            )));
+        }
+    }
+    // As _validate_value.
+    let earlier: String = conn.query_row(
+        "SELECT CAST(COALESCE(SUM(ABS(grand_total)), 0) AS VARCHAR) FROM invoices
+         WHERE return_against = ? AND docstatus = 1 AND (? IS NULL OR id <> ?)",
+        params![original.id, this_id, this_id],
+        |row| row.get(0),
+    )?;
+    let total = Decimal::from_str(&earlier).unwrap_or_default() + calculation.grand_total.abs();
+    let billed = original.grand_total.abs();
+    let tolerance = unit * Decimal::from(earlier_rows + rows.len() as i64);
+    if total > billed + tolerance {
+        return Err(invalid(format!(
+            "Returns against {} cannot exceed its value of {}.",
+            original.name,
+            money(billed, precision)
+        )));
+    }
+    Ok(())
+}
+
+/// As Frappe's update_return_status: what the submitted returns of an invoice take back.
+fn update_return_status(tx: &Transaction<'_>, original_id: i64) -> Result<(), StoreError> {
+    let sold = item_quantities(tx, ORIGINAL_ROWS, original_id, None)?;
+    let returned = item_quantities(tx, SUBMITTED_RETURNS, original_id, None)?;
+    let is_returned = returned.values().any(|q| !q.is_zero());
+    let is_fully_returned = !sold.is_empty()
+        && sold
+            .iter()
+            .all(|(item, q)| returned.get(item).is_some_and(|r| r >= q));
+    tx.execute(
+        "UPDATE invoices SET is_returned = ?, is_fully_returned = ? WHERE id = ?",
+        params![is_returned, is_fully_returned, original_id],
+    )?;
+    Ok(())
+}
+
+/// The input that would save a stored invoice again, to check it again.
+fn input_of(invoice: &Invoice) -> InvoiceInput {
+    InvoiceInput {
+        party_id: invoice.party_id,
+        date: invoice.date.clone(),
+        series: Some(invoice.series.clone()),
+        ledger_id: Some(invoice.ledger_id),
+        due_date: Some(invoice.due_date.clone()),
+        exchange_rate: Some(invoice.exchange_rate.clone()),
+        discount_after_tax: invoice.discount_after_tax,
+        terms: invoice.terms.clone(),
+        items: invoice
+            .items
+            .iter()
+            .map(|row| InvoiceItemInput {
+                item_id: row.item_id,
+                quantity: Some(row.quantity.clone()),
+                rate: Some(row.rate.clone()),
+                description: row.description.clone(),
+                ledger_id: Some(row.ledger_id),
+                tax_id: Some(row.tax_id),
+                discount_percent: row.discount_percent.clone(),
+                discount_amount: row.discount_amount.clone(),
+            })
+            .collect(),
+        return_against: invoice.return_against,
+        revision: None,
+    }
 }
 
 fn ledger_name(chart: &ChartOfAccounts, id: i64) -> String {
@@ -821,6 +1227,10 @@ fn present(conn: &Connection, draft: &Draft) -> Result<Invoice, StoreError> {
         outstanding: money(Decimal::ZERO, company_precision),
         docstatus: 0,
         status: ListStatus::Saved,
+        return_against: draft.return_against.as_ref().map(|(id, _)| *id),
+        return_against_name: draft.return_against.as_ref().map(|(_, name)| name.clone()),
+        is_returned: false,
+        is_fully_returned: false,
         voucher_id: None,
         revision: 0,
     })
@@ -881,10 +1291,12 @@ const HEADER: &str = "
            CAST(i.net_total AS VARCHAR), CAST(i.total_discount AS VARCHAR),
            CAST(i.total_tax AS VARCHAR), CAST(i.grand_total AS VARCHAR),
            CAST(i.base_grand_total AS VARCHAR), CAST(i.outstanding AS VARCHAR),
-           i.docstatus, i.voucher_id, i.revision
+           i.docstatus, i.voucher_id, i.revision, i.return_against, o.name,
+           COALESCE(i.is_returned, FALSE), COALESCE(i.is_fully_returned, FALSE)
     FROM invoices i
     LEFT JOIN parties p ON p.id = i.party_id
-    LEFT JOIN ledgers l ON l.id = i.ledger_id";
+    LEFT JOIN ledgers l ON l.id = i.ledger_id
+    LEFT JOIN invoices o ON o.id = i.return_against";
 
 fn read_header(row: &duckdb::Row<'_>) -> duckdb::Result<Invoice> {
     let currency = Currency::new(&row.get::<_, String>(10)?).unwrap_or_else(|_| Currency::inr());
@@ -918,6 +1330,10 @@ fn read_header(row: &duckdb::Row<'_>) -> duckdb::Result<Invoice> {
         outstanding: row.get::<_, Option<String>>(19)?.unwrap_or_default(),
         docstatus,
         status: ListStatus::Saved,
+        return_against: row.get(23)?,
+        return_against_name: row.get(24)?,
+        is_returned: row.get(25)?,
+        is_fully_returned: row.get(26)?,
         voucher_id: row.get(21)?,
         revision: row.get(22)?,
     })
@@ -932,12 +1348,12 @@ fn finish(invoice: &mut Invoice, company_precision: u32) {
     invoice.outstanding = money(outstanding, company_precision);
     invoice.status = list_status(
         status,
-        false,
+        invoice.return_against.is_some(),
         &StatusFacts::Invoice {
             outstanding,
             base_grand_total: base,
-            is_returned: false,
-            is_fully_returned: false,
+            is_returned: invoice.is_returned,
+            is_fully_returned: invoice.is_fully_returned,
         },
     );
 }
@@ -1034,7 +1450,7 @@ fn save_totals(tx: &Transaction<'_>, id: i64, draft: &Draft) -> Result<(), Store
             discount_after_tax = ?, terms = ?, net_total = CAST(? AS DECIMAL(24, 6)),
             total_discount = CAST(? AS DECIMAL(24, 6)), total_tax = CAST(? AS DECIMAL(24, 6)),
             grand_total = CAST(? AS DECIMAL(24, 6)), base_grand_total = CAST(? AS DECIMAL(24, 6)),
-            outstanding = 0
+            outstanding = 0, return_against = ?
          WHERE id = ?",
         params![
             draft.party_id,
@@ -1050,6 +1466,7 @@ fn save_totals(tx: &Transaction<'_>, id: i64, draft: &Draft) -> Result<(), Store
             calc.total_tax.to_string(),
             calc.grand_total.to_string(),
             calc.base_grand_total.to_string(),
+            draft.return_against.as_ref().map(|(id, _)| *id),
             id
         ],
     )?;
@@ -1138,7 +1555,7 @@ impl Store {
         kind: InvoiceKind,
         input: &InvoiceInput,
     ) -> Result<Invoice, StoreError> {
-        let draft = prepare(&self.connection, kind, input, None)?;
+        let draft = prepare(&self.connection, kind, input, None, None)?;
         let mut invoice = present(&self.connection, &draft)?;
         let company = company_precision(&self.connection)?;
         invoice.base_grand_total = money(draft.calculation.base_grand_total, company);
@@ -1177,6 +1594,7 @@ impl Store {
                AND (? IS NULL OR i.invoice_date >= CAST(? AS DATE))
                AND (? IS NULL OR i.invoice_date <= CAST(? AS DATE))
                AND (? IS NULL OR lower(i.name) LIKE ? OR lower(p.name) LIKE ?)
+               AND (? IS NULL OR i.return_against = ?)
              ORDER BY i.invoice_date DESC, i.id DESC
              LIMIT 500"
         ))?;
@@ -1194,7 +1612,9 @@ impl Store {
                     to,
                     q,
                     q,
-                    q
+                    q,
+                    filter.return_against,
+                    filter.return_against
                 ],
                 read_header,
             )?
@@ -1217,7 +1637,7 @@ impl Store {
         input: InvoiceInput,
     ) -> Result<Invoice, StoreError> {
         let tx = self.connection.transaction()?;
-        let draft = prepare(&tx, kind, &input, None)?;
+        let draft = prepare(&tx, kind, &input, None, None)?;
         let name = take_name(&tx, kind.series(), Some(&draft.series))?;
         let id: i64 = tx.query_row(
             "INSERT INTO invoices (kind, name, series, party_id, ledger_id, invoice_date, due_date,
@@ -1264,7 +1684,12 @@ impl Store {
                 }
             )));
         }
-        let draft = prepare(&tx, kind, &input, Some(&current.series))?;
+        if input.return_against != current.return_against {
+            return Err(invalid(
+                "The invoice a return is against cannot be changed once saved.",
+            ));
+        }
+        let draft = prepare(&tx, kind, &input, Some(&current.series), Some(id))?;
         save_totals(&tx, id, &draft)?;
         tx.execute(
             "UPDATE invoices SET revision = revision + 1 WHERE id = ?",
@@ -1273,6 +1698,62 @@ impl Store {
         let invoice = get(&tx, kind, id)?;
         tx.commit()?;
         Ok(invoice)
+    }
+
+    /// Saves a draft return of what earlier returns have not taken back, as Frappe's
+    /// map_return: a credit note for a sales invoice, a debit note for a purchase.
+    pub fn draft_return(
+        &mut self,
+        kind: InvoiceKind,
+        id: i64,
+        request: &ReturnRequest,
+    ) -> Result<Invoice, StoreError> {
+        let (original, remaining) = {
+            let conn = &self.connection;
+            if !settings_of(conn)?.enable_invoice_returns {
+                return Err(invalid(
+                    "Enable Invoice Returns is turned off in Accounting Settings.",
+                ));
+            }
+            let original = get(conn, kind, id)?;
+            if original.return_against.is_some() {
+                return Err(invalid("Create a return from the original invoice."));
+            }
+            if original.is_fully_returned {
+                return Err(invalid("This invoice is already fully returned."));
+            }
+            let sold = item_quantities(conn, ORIGINAL_ROWS, id, None)?;
+            let returned = item_quantities(conn, SUBMITTED_RETURNS, id, None)?;
+            let remaining: std::collections::BTreeMap<i64, Decimal> = sold
+                .into_iter()
+                .map(|(item, q)| (item, q - returned.get(&item).copied().unwrap_or_default()))
+                .collect();
+            (original, remaining)
+        };
+        let mut remaining = remaining;
+        let mut input = input_of(&original);
+        input.date = request.date.clone();
+        input.series = request.series.clone();
+        input.due_date = None;
+        input.return_against = Some(id);
+        input.items.retain_mut(|row| {
+            let left = remaining.entry(row.item_id).or_insert(Decimal::ZERO);
+            let wanted = row
+                .quantity
+                .as_deref()
+                .and_then(|q| Decimal::from_str(q).ok())
+                .unwrap_or(Decimal::ONE)
+                .abs();
+            let quantity = wanted.min(*left);
+            *left -= quantity;
+            row.quantity = Some(show(-quantity));
+            quantity > Decimal::ZERO
+        });
+        if input.items.is_empty() {
+            return Err(invalid("This invoice is already fully returned."));
+        }
+        // The return keeps its invoice's exchange rate, as Frappe maps it.
+        self.add_invoice(kind, input)
     }
 
     /// Deletes a draft. A submitted invoice is cancelled instead.
@@ -1321,6 +1802,16 @@ impl Store {
             )));
         }
         ensure_open(&tx, &current.date)?;
+        if current.return_against.is_some() {
+            // Other returns may have been submitted since this one was saved.
+            prepare(
+                &tx,
+                kind,
+                &input_of(&current),
+                Some(&current.series),
+                Some(id),
+            )?;
+        }
         let settings = settings_of(&tx)?;
         let company = company_precision(&tx)?;
         let (rows, calculation) = saved_calculation(&tx, id)?;
@@ -1329,7 +1820,7 @@ impl Store {
             &calculation,
             &rows,
             kind.is_purchase(),
-            false,
+            current.return_against.is_some(),
             current.ledger_id,
             current.party_id,
             settings.discount_ledger_id,
@@ -1362,7 +1853,11 @@ impl Store {
         )?;
         let revision = Revision {
             code: name.clone(),
-            type_name: kind.label().to_owned(),
+            type_name: match (kind, current.return_against.is_some()) {
+                (InvoiceKind::Sales, true) => "Credit Note".to_owned(),
+                (InvoiceKind::Purchase, true) => "Debit Note".to_owned(),
+                _ => kind.label().to_owned(),
+            },
             series: current.series.clone(),
             date: current.date.clone(),
             status: "posted".into(),
@@ -1390,6 +1885,9 @@ impl Store {
              WHERE id = ?",
             params![voucher_id, id],
         )?;
+        if let Some(original_id) = current.return_against {
+            update_return_status(&tx, original_id)?;
+        }
         let invoice = get(&tx, kind, id)?;
         tx.commit()?;
         Ok(invoice)
@@ -1416,6 +1914,16 @@ impl Store {
         if current.outstanding != current.base_grand_total {
             return Err(StoreError::Conflict(format!(
                 "{name} has payments. Cancel them first."
+            )));
+        }
+        let returns: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM invoices WHERE return_against = ? AND docstatus = 1",
+            params![id],
+            |row| row.get(0),
+        )?;
+        if returns > 0 {
+            return Err(StoreError::Conflict(format!(
+                "{name} has returns. Cancel them first."
             )));
         }
         ensure_open(&tx, &current.date)?;
@@ -1447,6 +1955,9 @@ impl Store {
              WHERE id = ?",
             params![id],
         )?;
+        if let Some(original_id) = current.return_against {
+            update_return_status(&tx, original_id)?;
+        }
         let invoice = get(&tx, kind, id)?;
         tx.commit()?;
         Ok(invoice)
@@ -1814,5 +2325,310 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    fn enable_returns(store: &mut Store) {
+        store
+            .update_accounting_settings(crate::chart::SettingsUpdate {
+                enable_invoice_returns: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+    }
+
+    fn submitted(store: &mut Store, kind: InvoiceKind, input: InvoiceInput) -> Invoice {
+        let draft = store.add_invoice(kind, input).unwrap();
+        store
+            .submit_invoice(
+                kind,
+                draft.id.unwrap(),
+                &InvoiceAction {
+                    revision: draft.revision,
+                    reason: None,
+                },
+                "tester",
+            )
+            .unwrap()
+    }
+
+    fn return_of(original: i64, party_id: i64, items: Vec<InvoiceItemInput>) -> InvoiceInput {
+        InvoiceInput {
+            date: "2026-05-15".into(),
+            return_against: Some(original),
+            ..input(party_id, items)
+        }
+    }
+
+    // Ported from test_return_quantities_are_negative and
+    // test_other_invoices_have_positive_quantities.
+    #[test]
+    fn returns_have_negative_quantities_and_invoices_positive() {
+        let mut store = store();
+        enable_returns(&mut store);
+        let customer = party(&mut store, "Asha Stores", PartyRole::Customer, "INR");
+        let rice = item(&mut store, "Basmati Rice", "100");
+        let invoice = store
+            .preview_invoice(InvoiceKind::Sales, &input(customer, vec![row(rice, "-2")]))
+            .unwrap();
+        assert_eq!(invoice.items[0].quantity, "2");
+        let original = submitted(
+            &mut store,
+            InvoiceKind::Sales,
+            input(customer, vec![row(rice, "2")]),
+        );
+        let credit = store
+            .preview_invoice(
+                InvoiceKind::Sales,
+                &return_of(original.id.unwrap(), customer, vec![row(rice, "1")]),
+            )
+            .unwrap();
+        assert_eq!(credit.items[0].quantity, "-1");
+        assert_eq!(credit.grand_total, "-100.00");
+        assert_eq!(credit.return_against_name.as_deref(), Some("SINV-1001"));
+    }
+
+    #[test]
+    fn a_credit_note_reverses_its_invoice_and_is_refunded() {
+        let mut store = store();
+        let customer = party(&mut store, "Asha Stores", PartyRole::Customer, "INR");
+        let rice = item(&mut store, "Basmati Rice", "100");
+        let original = submitted(
+            &mut store,
+            InvoiceKind::Sales,
+            input(customer, vec![row(rice, "2")]),
+        );
+        let original_id = original.id.unwrap();
+        let request = ReturnRequest {
+            date: "2026-05-15".into(),
+            series: None,
+        };
+        let err = store
+            .draft_return(InvoiceKind::Sales, original_id, &request)
+            .unwrap_err();
+        assert_eq!(
+            text(&err),
+            "Enable Invoice Returns is turned off in Accounting Settings."
+        );
+        enable_returns(&mut store);
+        let draft = store
+            .draft_return(InvoiceKind::Sales, original_id, &request)
+            .unwrap();
+        assert_eq!(draft.name.as_deref(), Some("SINV-1002"));
+        assert_eq!(draft.items[0].quantity, "-2");
+        assert_eq!(draft.grand_total, "-200.00");
+        let credit = store
+            .submit_invoice(
+                InvoiceKind::Sales,
+                draft.id.unwrap(),
+                &InvoiceAction {
+                    revision: draft.revision,
+                    reason: None,
+                },
+                "tester",
+            )
+            .unwrap();
+        assert_eq!(credit.status, ListStatus::Return);
+        assert_eq!(credit.outstanding, "-200.00");
+        let original = store.invoice(InvoiceKind::Sales, original_id).unwrap();
+        assert_eq!(original.status, ListStatus::ReturnIssued);
+        assert!(original.is_fully_returned);
+        let rows = balances(&store);
+        for ledger in ["Sales", "Debtors"] {
+            assert!(
+                rows.contains(&(ledger.into(), "20000".into(), "20000".into())),
+                "{ledger}: {rows:?}"
+            );
+        }
+        let err = store
+            .draft_return(InvoiceKind::Sales, original_id, &request)
+            .unwrap_err();
+        assert_eq!(text(&err), "This invoice is already fully returned.");
+        let err = store
+            .cancel_invoice(
+                InvoiceKind::Sales,
+                original_id,
+                &InvoiceAction {
+                    revision: original.revision,
+                    reason: Some("x".into()),
+                },
+                "tester",
+            )
+            .unwrap_err();
+        assert_eq!(text(&err), "SINV-1001 has returns. Cancel them first.");
+
+        // The customer is refunded with a payment the other way.
+        let cash = store
+            .payment_methods()
+            .unwrap()
+            .into_iter()
+            .find(|m| m.name == "Cash")
+            .unwrap()
+            .id;
+        let refund = store
+            .add_payment(crate::payments::PaymentInput {
+                date: "2026-05-16".into(),
+                payment_method_id: cash,
+                allocations: vec![crate::payments::AllocationInput {
+                    invoice_id: credit.id.unwrap(),
+                    amount: None,
+                }],
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(refund.payment_type, crate::payments::PaymentType::Pay);
+        assert_eq!(refund.amount, "200.00");
+        store
+            .submit_payment(
+                refund.id.unwrap(),
+                &crate::payments::PaymentAction {
+                    revision: refund.revision,
+                    reason: None,
+                },
+                "tester",
+            )
+            .unwrap();
+        let credit = store
+            .invoice(InvoiceKind::Sales, credit.id.unwrap())
+            .unwrap();
+        assert_eq!(credit.outstanding, "0.00");
+        assert!(balances(&store).contains(&("Cash".into(), "0".into(), "20000".into())));
+
+        // Cancelling the credit note reopens the original's return.
+        let err = store
+            .cancel_invoice(
+                InvoiceKind::Sales,
+                credit.id.unwrap(),
+                &InvoiceAction {
+                    revision: credit.revision,
+                    reason: Some("x".into()),
+                },
+                "tester",
+            )
+            .unwrap_err();
+        assert_eq!(text(&err), "SINV-1002 has payments. Cancel them first.");
+    }
+
+    // Ported from test_partial_returns_share_fixed_discounts.
+    #[test]
+    fn partial_returns_share_fixed_discounts() {
+        for (row_discount, refund) in [("20", "-90.00"), ("150", "-25.00")] {
+            let mut store = store();
+            enable_returns(&mut store);
+            let customer = party(&mut store, "Asha Stores", PartyRole::Customer, "INR");
+            let rice = item(&mut store, "Basmati Rice", "100");
+            let original = submitted(
+                &mut store,
+                InvoiceKind::Sales,
+                input(
+                    customer,
+                    vec![InvoiceItemInput {
+                        discount_amount: Some(row_discount.into()),
+                        ..row(rice, "2")
+                    }],
+                ),
+            );
+            for _ in 0..2 {
+                let credit = submitted(
+                    &mut store,
+                    InvoiceKind::Sales,
+                    return_of(
+                        original.id.unwrap(),
+                        customer,
+                        vec![InvoiceItemInput {
+                            discount_amount: Some(row_discount.into()),
+                            ..row(rice, "1")
+                        }],
+                    ),
+                );
+                assert_eq!(credit.grand_total, refund, "discount {row_discount}");
+            }
+            let original = store
+                .invoice(InvoiceKind::Sales, original.id.unwrap())
+                .unwrap();
+            assert_eq!(original.status, ListStatus::ReturnIssued);
+        }
+    }
+
+    // Ported from test_return_cannot_credit_more_than_was_billed and validate_return.
+    #[test]
+    fn a_return_takes_back_no_more_than_was_billed() {
+        let mut store = store();
+        enable_returns(&mut store);
+        let customer = party(&mut store, "Asha Stores", PartyRole::Customer, "INR");
+        let other = party(&mut store, "Mehta Mills", PartyRole::Customer, "INR");
+        let rice = item(&mut store, "Basmati Rice", "100");
+        let original = submitted(
+            &mut store,
+            InvoiceKind::Sales,
+            input(
+                customer,
+                ["100", "50"]
+                    .into_iter()
+                    .map(|rate| InvoiceItemInput {
+                        rate: Some(rate.into()),
+                        ..row(rice, "1")
+                    })
+                    .collect(),
+            ),
+        );
+        let id = original.id.unwrap();
+        let check = |store: &Store, party_id, items| {
+            text(
+                &store
+                    .preview_invoice(InvoiceKind::Sales, &return_of(id, party_id, items))
+                    .unwrap_err(),
+            )
+        };
+        let at = |rate: &str| InvoiceItemInput {
+            rate: Some(rate.into()),
+            ..row(rice, "1")
+        };
+        assert_eq!(
+            check(&store, customer, vec![at("100"), at("100")]),
+            "Returns against SINV-1001 cannot exceed its value of 150.00."
+        );
+        assert_eq!(
+            check(&store, customer, vec![at("120")]),
+            "Row #1: Basmati Rice cannot be returned at more than it was sold for in SINV-1001."
+        );
+        assert_eq!(
+            check(&store, customer, vec![row(rice, "3")]),
+            "Returns of Basmati Rice exceed the quantity of 2 in SINV-1001."
+        );
+        assert_eq!(
+            check(&store, other, vec![at("50")]),
+            "A return must use the same party as the original invoice."
+        );
+        let draft = store
+            .add_invoice(InvoiceKind::Sales, input(customer, vec![row(rice, "1")]))
+            .unwrap();
+        let err = store
+            .preview_invoice(
+                InvoiceKind::Sales,
+                &return_of(draft.id.unwrap(), customer, vec![row(rice, "1")]),
+            )
+            .unwrap_err();
+        assert_eq!(
+            text(&err),
+            "Returns can only reference a submitted original invoice."
+        );
+        // A partial return leaves the rest to return.
+        submitted(
+            &mut store,
+            InvoiceKind::Sales,
+            return_of(id, customer, vec![at("50")]),
+        );
+        let left = store
+            .draft_return(
+                InvoiceKind::Sales,
+                id,
+                &ReturnRequest {
+                    date: "2026-05-20".into(),
+                    series: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(left.items.len(), 1);
+        assert_eq!(left.items[0].quantity, "-1");
     }
 }

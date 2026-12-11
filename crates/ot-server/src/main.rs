@@ -1054,7 +1054,9 @@ async fn company_setup(
 }
 
 /// The book's API routes, served at both `/api` and `/api/v1`.
-use ot_store::invoices::{Invoice, InvoiceAction, InvoiceFilter, InvoiceInput, InvoiceKind};
+use ot_store::invoices::{
+    Invoice, InvoiceAction, InvoiceFilter, InvoiceInput, InvoiceKind, ReturnRequest,
+};
 
 async fn list_invoices(
     kind: InvoiceKind,
@@ -1143,6 +1145,18 @@ async fn cancel_invoice(
         .map_err(ApiError)
 }
 
+async fn draft_return(
+    kind: InvoiceKind,
+    db: Database,
+    id: i64,
+    request: ReturnRequest,
+) -> ApiResult<(StatusCode, Json<Invoice>)> {
+    db.write(move |store| store.draft_return(kind, id, &request))
+        .await
+        .map(|invoice| (StatusCode::CREATED, Json(invoice)))
+        .map_err(ApiError)
+}
+
 /// The routes of one kind of invoice, under `/sales-invoices` or `/purchase-invoices`.
 fn invoice_routes(router: Router<AppState>, prefix: &str, kind: InvoiceKind) -> Router<AppState> {
     router
@@ -1189,6 +1203,16 @@ fn invoice_routes(router: Router<AppState>, prefix: &str, kind: InvoiceKind) -> 
                       Path(id): Path<i64>,
                       Json(action): Json<InvoiceAction>| {
                     submit_invoice(kind, db, identity, id, action)
+                },
+            ),
+        )
+        .route(
+            &format!("{prefix}/{{id}}/return"),
+            post(
+                move |State(db): State<Database>,
+                      Path(id): Path<i64>,
+                      Json(request): Json<ReturnRequest>| {
+                    draft_return(kind, db, id, request)
                 },
             ),
         )

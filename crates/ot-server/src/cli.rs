@@ -221,6 +221,15 @@ pub enum InvoiceCommand {
         #[arg(long)]
         purchase: bool,
     },
+    /// Save a draft return (credit or debit note) of what an invoice has not had back.
+    Return {
+        name: String,
+        /// The return's date, YYYY-MM-DD (today if not given).
+        #[arg(long)]
+        date: Option<String>,
+        #[arg(long)]
+        purchase: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1350,6 +1359,9 @@ fn invoice_line(invoice: &ot_store::invoices::Invoice) -> String {
 
 fn invoice_detail(invoice: &ot_store::invoices::Invoice) -> String {
     let mut lines = vec![invoice_line(invoice)];
+    if let Some(original) = &invoice.return_against_name {
+        lines.push(format!("  Return against {original}"));
+    }
     for row in &invoice.items {
         lines.push(format!(
             "  {:<24} {:>8} {:<6} x {:>12} = {:>14}",
@@ -1640,6 +1652,32 @@ fn invoice_command(
                     invoice.status
                 ),
                 &invoice,
+            ))
+        }
+        InvoiceCommand::Return {
+            name,
+            date,
+            purchase,
+        } => {
+            let mut store = open_existing(path)?;
+            let found = find_invoice(&store, invoice_kind(*purchase), name)?;
+            let date = date
+                .clone()
+                .unwrap_or_else(|| ot_core::setup::today_utc().to_string());
+            let draft = store.draft_return(
+                found.kind,
+                found.id.unwrap_or_default(),
+                &ot_store::invoices::ReturnRequest { date, series: None },
+            )?;
+            Ok(Output::new(
+                format!(
+                    "Saved draft return {} against {}: {} {}.",
+                    draft.name.as_deref().unwrap_or_default(),
+                    found.name.as_deref().unwrap_or_default(),
+                    draft.currency,
+                    draft.grand_total
+                ),
+                &draft,
             ))
         }
         InvoiceCommand::Cancel {
@@ -2179,6 +2217,56 @@ mod tests {
         exec(&dir, &["party", "delete", &id.to_string()], "").unwrap();
         let gone = exec(&dir, &["party", "delete", &id.to_string()], "");
         assert_eq!(gone.unwrap_err().code, ExitCode::Missing);
+    }
+
+    #[test]
+    fn returns_from_the_command_line() {
+        let dir = temp("returns");
+        exec(&dir, &["migrate"], "").unwrap();
+        let book = dir.join("book.duckdb");
+        let (party, item) = {
+            let mut store = Store::open(&book).unwrap();
+            let setup: ot_store::chart::CompanySetup = serde_json::from_value(json!({
+                "company_name": "Shree Traders", "country": "India", "bank_name": "HDFC Bank"
+            }))
+            .unwrap();
+            store
+                .setup_company(setup, ot_core::setup::today_utc())
+                .unwrap();
+            store
+                .update_accounting_settings(ot_store::chart::SettingsUpdate {
+                    enable_invoice_returns: Some(true),
+                    ..Default::default()
+                })
+                .unwrap();
+            let party = store
+                .add_party(
+                    serde_json::from_value(json!({"name": "Asha Stores", "role": "customer"}))
+                        .unwrap(),
+                )
+                .unwrap();
+            let item = store
+                .add_item(
+                    serde_json::from_value(json!({"name": "Basmati Rice", "rate": "125.50"}))
+                        .unwrap(),
+                )
+                .unwrap();
+            (party.id, item.id)
+        };
+        let today = ot_core::setup::today_utc().to_string();
+        let body = json!({"party_id": party, "date": today, "items": [{"item_id": item, "quantity": "2"}]});
+        exec(&dir, &["invoice", "draft"], &body.to_string()).unwrap();
+        let early = exec(&dir, &["invoice", "return", "SINV-1001"], "");
+        assert_eq!(early.unwrap_err().code, ExitCode::Invalid);
+        exec(&dir, &["invoice", "submit", "SINV-1001"], "").unwrap();
+        let drafted = exec(&dir, &["invoice", "return", "sinv-1001"], "").unwrap();
+        assert_eq!(
+            drafted.text,
+            "Saved draft return SINV-1002 against SINV-1001: INR -251.00."
+        );
+        exec(&dir, &["invoice", "submit", "SINV-1002"], "").unwrap();
+        let list = exec(&dir, &["invoice", "list"], "").unwrap();
+        assert!(list.text.contains("Return Issued"), "{}", list.text);
     }
 
     #[test]

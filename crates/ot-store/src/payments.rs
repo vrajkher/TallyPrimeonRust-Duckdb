@@ -55,12 +55,12 @@ impl PaymentType {
     }
 
     /// As Frappe's payment_type_for: money comes in for sales and goes out for
-    /// purchases (returns, which reverse this, come with step 2.7).
-    fn for_invoice(kind: &str) -> Self {
-        if kind == "purchase" {
-            Self::Pay
-        } else {
+    /// purchases, and the other way on a return.
+    fn for_invoice(kind: &str, is_return: bool) -> Self {
+        if (kind == "sales") != is_return {
             Self::Receive
+        } else {
+            Self::Pay
         }
     }
 }
@@ -229,6 +229,7 @@ struct InvoiceFacts {
     id: i64,
     name: String,
     kind: String,
+    is_return: bool,
     party_id: i64,
     ledger_id: i64,
     docstatus: i32,
@@ -240,7 +241,8 @@ struct InvoiceFacts {
 fn invoice_facts(conn: &Connection, id: i64) -> Result<InvoiceFacts, StoreError> {
     conn.query_row(
         "SELECT id, name, kind, party_id, ledger_id, docstatus, CAST(base_grand_total AS VARCHAR),
-                CAST(outstanding AS VARCHAR), CAST(exchange_rate AS VARCHAR)
+                CAST(outstanding AS VARCHAR), CAST(exchange_rate AS VARCHAR),
+                return_against IS NOT NULL
          FROM invoices WHERE id = ?",
         params![id],
         |row| {
@@ -249,6 +251,7 @@ fn invoice_facts(conn: &Connection, id: i64) -> Result<InvoiceFacts, StoreError>
                 id: row.get(0)?,
                 name: row.get(1)?,
                 kind: row.get(2)?,
+                is_return: row.get(9)?,
                 party_id: row.get(3)?,
                 ledger_id: row.get(4)?,
                 docstatus: row.get(5)?,
@@ -427,7 +430,7 @@ fn prepare(
         .optional()?
         .ok_or_else(|| invalid("Choose an existing party."))?;
     let payment_type = input.payment_type.unwrap_or_else(|| match &first {
-        Some(invoice) => PaymentType::for_invoice(&invoice.kind),
+        Some(invoice) => PaymentType::for_invoice(&invoice.kind, invoice.is_return),
         None if role == "supplier" => PaymentType::Pay,
         None => PaymentType::Receive,
     });
@@ -566,7 +569,7 @@ fn prepare(
                 invoice.name
             )));
         }
-        let wanted = PaymentType::for_invoice(&invoice.kind);
+        let wanted = PaymentType::for_invoice(&invoice.kind, invoice.is_return);
         if wanted != payment_type {
             return Err(invalid(format!(
                 "A payment for {} must be a {} payment.",
@@ -923,12 +926,14 @@ fn input_of(conn: &Connection, payment: &Payment) -> Result<PaymentInput, StoreE
     })
 }
 
-/// Settles each allocated invoice by its amount, or takes it back.
+/// Settles each allocated invoice by its amount, or takes it back. A return owes its
+/// amount back as a negative outstanding, so a payment raises it, as Frappe's `signed`.
 fn settle(tx: &Transaction<'_>, payment_id: i64, reverse: bool) -> Result<(), StoreError> {
     let sign = if reverse { "+" } else { "-" };
     tx.execute(
         &format!(
-            "UPDATE invoices SET outstanding = outstanding {sign} (
+            "UPDATE invoices SET outstanding = outstanding {sign}
+                 (CASE WHEN return_against IS NULL THEN 1 ELSE -1 END) * (
                  SELECT SUM(a.amount) FROM payment_allocations a
                  WHERE a.payment_id = ? AND a.invoice_id = invoices.id)
              WHERE id IN (SELECT invoice_id FROM payment_allocations WHERE payment_id = ?)"

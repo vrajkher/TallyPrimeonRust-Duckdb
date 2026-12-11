@@ -89,6 +89,8 @@ pub struct AccountingSettings {
     pub setup_complete: bool,
     /// Frappe Books' Enable Partial Payment: a payment may settle part of an invoice.
     pub enable_partial_payment: bool,
+    /// Frappe Books' Enable Invoice Returns: credit and debit notes against invoices.
+    pub enable_invoice_returns: bool,
 }
 
 /// Changes to the accounting settings. Absent fields stay as they are; `null` clears an
@@ -115,6 +117,7 @@ pub struct SettingsUpdate {
     pub payable_ledger_id: Option<Option<i64>>,
     pub setup_complete: Option<bool>,
     pub enable_partial_payment: Option<bool>,
+    pub enable_invoice_returns: Option<bool>,
 }
 
 /// Tells a present `null` apart from an absent field.
@@ -325,7 +328,7 @@ pub(crate) fn settings_of(
                 round_off_ledger_id, write_off_ledger_id, discount_ledger_id,
                 receivable_ledger_id, payable_ledger_id, setup_complete,
                 CAST(fiscal_year_end AS VARCHAR), bank_ledger_id,
-                COALESCE(enable_partial_payment, FALSE)
+                COALESCE(enable_partial_payment, FALSE), COALESCE(enable_invoice_returns, FALSE)
          FROM accounting_settings WHERE id = 1",
         [],
         |row| {
@@ -344,6 +347,7 @@ pub(crate) fn settings_of(
                 fiscal_year_end: row.get(11)?,
                 bank_ledger_id: row.get(12)?,
                 enable_partial_payment: row.get(13)?,
+                enable_invoice_returns: row.get(14)?,
             })
         },
     )?)
@@ -703,6 +707,9 @@ impl Store {
         }
         if let Some(value) = update.enable_partial_payment {
             set("enable_partial_payment", &value)?;
+        }
+        if let Some(value) = update.enable_invoice_returns {
+            set("enable_invoice_returns", &value)?;
         }
         if let Some(value) = update.setup_complete {
             set("setup_complete", &value)?;

@@ -31,6 +31,12 @@ pub struct AccountGroup {
     parent_id: Option<i64>,
 }
 
+impl AccountGroup {
+    pub fn id(&self) -> i64 {
+        self.id
+    }
+}
+
 #[derive(Deserialize)]
 pub struct NewGroup {
     name: String,
@@ -209,6 +215,7 @@ impl Store {
             "UPDATE book_settings SET company_name = ? WHERE id = 1",
             [name],
         )?;
+        crate::cost_centres::rename_root(&self.connection, name)?;
         self.settings()
     }
 
